@@ -1,0 +1,6 @@
+{
+  "name": "LumenPath",
+  "description": "Interactive multi-camera nighttime street lighting simulator, in-browser residual reinforcement learning trainer, homography fusion debugger, and production ML deployment code lab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
