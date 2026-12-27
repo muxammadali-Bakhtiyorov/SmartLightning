@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import { Camera, MapPin, Pause, Play, Radio, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { CLASS_DISPLAY } from '../data/lighting';
 import { clearCachedModel, loadCachedModel, saveCachedModel } from '../utils/modelCache';
@@ -83,58 +84,58 @@ const SAMPLE_SCENES: ScenePreset[] = [
   },
 ];
 
-// Verified live public London street cameras (proxied through /api/jamcam for CORS-free frame detection)
+// Verified HD (1080p/720p) public Seattle street cameras with direct CORS (*) HLS playback — works on any static host
 const LIVE_CAMERAS: ScenePreset[] = [
   {
-    id: '00001.06511',
-    label: 'Victoria St',
+    id: 'seattle-23-union',
+    label: '23rd & Union',
     kind: 'live',
-    url: '/api/jamcam/00001.06511.mp4',
-    aspect: 352 / 288,
+    url: 'https://61e0c5d388c2e.streamlock.net/live/23_Union.stream/playlist.m3u8',
+    aspect: 16 / 9,
     poles: [
-      { id: 'P1', x: 0.215, y: 0.505 },
-      { id: 'P2', x: 0.302, y: 0.655 },
-      { id: 'P3', x: 0.515, y: 0.905 },
-      { id: 'P4', x: 0.672, y: 0.688 },
+      { id: 'P1', x: 0.135, y: 0.545 },
+      { id: 'P2', x: 0.578, y: 0.33 },
+      { id: 'P3', x: 0.822, y: 0.47 },
+      { id: 'P4', x: 0.933, y: 0.482 },
     ],
   },
   {
-    id: '00001.06590',
-    label: 'Strand',
+    id: 'seattle-ballard',
+    label: 'Ballard',
     kind: 'live',
-    url: '/api/jamcam/00001.06590.mp4',
-    aspect: 352 / 288,
+    url: 'https://61e0c5d388c2e.streamlock.net/live/24_NW_Market_EW.stream/playlist.m3u8',
+    aspect: 16 / 9,
     poles: [
-      { id: 'P1', x: 0.308, y: 0.925 },
-      { id: 'P2', x: 0.262, y: 0.535 },
-      { id: 'P3', x: 0.68, y: 0.545 },
-      { id: 'P4', x: 0.775, y: 0.785 },
+      { id: 'P1', x: 0.025, y: 0.628 },
+      { id: 'P2', x: 0.246, y: 0.506 },
+      { id: 'P3', x: 0.782, y: 0.488 },
+      { id: 'P4', x: 0.728, y: 0.388 },
     ],
   },
   {
-    id: '00001.08858',
-    label: 'Oxford St',
+    id: 'seattle-fremont',
+    label: 'Fremont',
     kind: 'live',
-    url: '/api/jamcam/00001.08858.mp4',
-    aspect: 352 / 288,
+    url: 'https://61e0c5d388c2e.streamlock.net/live/Fremont_N_34_EW.stream/playlist.m3u8',
+    aspect: 16 / 9,
     poles: [
-      { id: 'P1', x: 0.145, y: 0.67 },
-      { id: 'P2', x: 0.35, y: 0.67 },
-      { id: 'P3', x: 0.69, y: 0.65 },
-      { id: 'P4', x: 0.96, y: 0.855 },
+      { id: 'P1', x: 0.172, y: 0.648 },
+      { id: 'P2', x: 0.492, y: 0.415 },
+      { id: 'P3', x: 0.648, y: 0.425 },
+      { id: 'P4', x: 0.915, y: 0.688 },
     ],
   },
   {
-    id: '00001.07450',
-    label: 'Piccadilly',
+    id: 'seattle-west',
+    label: 'West Seattle',
     kind: 'live',
-    url: '/api/jamcam/00001.07450.mp4',
-    aspect: 352 / 288,
+    url: 'https://61e0c5d388c2e.streamlock.net/live/California_SW_Alaska_NS.stream/playlist.m3u8',
+    aspect: 16 / 9,
     poles: [
-      { id: 'P1', x: 0.165, y: 0.545 },
-      { id: 'P2', x: 0.38, y: 0.515 },
-      { id: 'P3', x: 0.575, y: 0.485 },
-      { id: 'P4', x: 0.84, y: 0.54 },
+      { id: 'P1', x: 0.18, y: 0.708 },
+      { id: 'P2', x: 0.292, y: 0.505 },
+      { id: 'P3', x: 0.718, y: 0.485 },
+      { id: 'P4', x: 0.816, y: 0.622 },
     ],
   },
 ];
@@ -164,6 +165,7 @@ export const LiveModelTester: React.FC = () => {
   const runnerRef = useRef<BrowserRfDetrRunner | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
   const rafRef = useRef<number>(0);
   const busyRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
@@ -495,15 +497,78 @@ export const LiveModelTester: React.FC = () => {
     };
   }, [mediaKind, modelStatus]);
 
-  // Refresh active live street camera clip every 3 minutes
+  // Attach HLS.js for live .m3u8 camera feeds and refresh before the ~190s edge session limit
   useEffect(() => {
-    const activeLive = LIVE_CAMERAS.find((c) => c.id === activeSceneId);
-    if (!activeLive || mediaKind !== 'video') return;
-    const timer = window.setInterval(() => {
-      setMediaUrl(`${activeLive.url}?t=${Date.now()}`);
-    }, 180_000);
-    return () => window.clearInterval(timer);
-  }, [activeSceneId, mediaKind]);
+    const vid = videoRef.current;
+    const isHls = mediaKind === 'video' && /\.m3u8(\?|$)/i.test(mediaUrl);
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    if (!isHls || !vid) return;
+
+    let cancelled = false;
+
+    const attach = () => {
+      if (cancelled || !videoRef.current) return;
+      const el = videoRef.current;
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          lowLatencyMode: true,
+          liveSyncDurationCount: 2,
+          maxBufferLength: 8,
+        });
+        hlsRef.current = hls;
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (data.fatal && !cancelled) {
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+              setErrorMsg('Reconnecting to live stream…');
+              hls.startLoad();
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+            } else {
+              setErrorMsg('Live camera stream stopped. Pick another view or retry.');
+              hls.destroy();
+              hlsRef.current = null;
+            }
+          }
+        });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (!cancelled) {
+            setErrorMsg('');
+            void el.play().catch(() => {});
+          }
+        });
+        hls.loadSource(mediaUrl);
+        hls.attachMedia(el);
+      } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
+        el.src = mediaUrl;
+        void el.play().catch(() => {});
+      } else {
+        setErrorMsg('This browser does not support live HLS video playback.');
+      }
+    };
+
+    attach();
+    // Smoothly refresh session every 150s (Seattle SDOT caps single connections around ~190s)
+    const timer = window.setInterval(attach, 150_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [mediaUrl, mediaKind]);
 
   const stopWebcam = () => {
     if (streamRef.current) {
@@ -572,7 +637,7 @@ export const LiveModelTester: React.FC = () => {
     }
     if (scene.kind === 'live') {
       setShowLiveMenu(true);
-      setMediaUrl(`${scene.url}?t=${Date.now()}`);
+      setMediaUrl(scene.url);
       setMediaKind('video');
       setPlaying(true);
     } else {
@@ -793,7 +858,7 @@ export const LiveModelTester: React.FC = () => {
 
       {showLiveMenu && (
         <div className="flex flex-wrap items-center gap-2 border-b border-white/8 bg-[#0b1017] px-5 py-2.5 text-xs">
-          <span className="text-slate-400 mr-1">London live cams:</span>
+          <span className="text-slate-400 mr-1">Live HD street cams:</span>
           {LIVE_CAMERAS.map((cam) => {
             const active = activeSceneId === cam.id;
             return (
@@ -831,7 +896,7 @@ export const LiveModelTester: React.FC = () => {
             <div className="px-6 py-14 text-center max-w-md">
               <p className="text-lg font-semibold text-white">Try LumenPath live</p>
               <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                Test on a live London street camera, pick a night sample scene, choose a photo or video, or use your webcam.
+                Test on a live HD street camera, pick a night sample scene, choose a photo or video, or use your webcam.
               </p>
 
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
@@ -885,7 +950,7 @@ export const LiveModelTester: React.FC = () => {
                 ) : (
                   <video
                     ref={videoRef}
-                    src={mediaKind === 'video' ? mediaUrl : undefined}
+                    src={mediaKind === 'video' && !/\.m3u8(\?|$)/i.test(mediaUrl) ? mediaUrl : undefined}
                     crossOrigin={mediaUrl.startsWith('blob:') ? undefined : 'anonymous'}
                     loop
                     muted
@@ -900,7 +965,7 @@ export const LiveModelTester: React.FC = () => {
                     }}
                     onError={() => {
                       if (activeLiveCam) {
-                        setErrorMsg('Live camera stream requires the backend proxy (/api/jamcam).');
+                        setErrorMsg('Could not load this live camera feed right now. Try another view.');
                       } else if (mediaKind === 'video') {
                         setErrorMsg('Could not play this video in your browser.');
                       }
