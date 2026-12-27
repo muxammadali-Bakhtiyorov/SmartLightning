@@ -112,9 +112,29 @@ export const LiveModelTester: React.FC = () => {
   const parkedTimeoutRef = useRef(parkedTimeout);
   parkedTimeoutRef.current = parkedTimeout;
 
-  const stepTrackerAndPoles = (detections: BrowserDetection[], dt: number, isStaticImage = false) => {
-    clockRef.current += dt;
+  const updateTracks = (detections: BrowserDetection[], isStaticImage = false) => {
     const now = clockRef.current;
+
+    if (isStaticImage) {
+      tracksRef.current = detections.map((det, idx) => ({
+        id: idx + 1,
+        label: det.label,
+        x: (det.x1 + det.x2) * 0.5,
+        y: det.y2,
+        vx: 0,
+        vy: 0,
+        speed: 0,
+        confidence: det.confidence,
+        hits: MIN_VIDEO_HITS,
+        lastSeenSec: now,
+        lastMovedSec: now,
+        stationarySec: 0,
+        isParked: false,
+        box: det,
+      }));
+      return;
+    }
+
     const tracks = tracksRef.current;
     const matched = new Set<number>();
 
@@ -143,7 +163,7 @@ export const LiveModelTester: React.FC = () => {
           vy: 0,
           speed: 0,
           confidence: det.confidence,
-          hits: isStaticImage ? MIN_VIDEO_HITS : 1,
+          hits: 1,
           lastSeenSec: now,
           lastMovedSec: now,
           stationarySec: 0,
@@ -154,8 +174,8 @@ export const LiveModelTester: React.FC = () => {
         const ageDt = Math.max(0.05, now - best.lastSeenSec);
         const instVx = (fx - best.x) / ageDt;
         const instVy = (fy - best.y) / ageDt;
-        best.vx = best.vx * 0.65 + instVx * 0.35;
-        best.vy = best.vy * 0.65 + instVy * 0.35;
+        best.vx = best.vx * 0.55 + instVx * 0.45;
+        best.vy = best.vy * 0.55 + instVy * 0.45;
         best.speed = Math.hypot(best.vx, best.vy);
         best.x = fx;
         best.y = fy;
@@ -164,7 +184,7 @@ export const LiveModelTester: React.FC = () => {
         best.lastSeenSec = now;
         best.box = det;
 
-        if (!isStaticImage && best.speed >= MOVE_THRESHOLD) {
+        if (best.speed >= MOVE_THRESHOLD) {
           best.lastMovedSec = now;
         }
         best.stationarySec = Math.max(0, now - best.lastMovedSec);
@@ -172,8 +192,15 @@ export const LiveModelTester: React.FC = () => {
         matched.add(best.id);
       }
     }
+  };
 
-    tracksRef.current = tracks.filter((t) => now - t.lastSeenSec <= 1.5);
+  const stepPoles = (dt: number, isStaticImage = false) => {
+    clockRef.current += dt;
+    const now = clockRef.current;
+
+    if (!isStaticImage) {
+      tracksRef.current = tracksRef.current.filter((t) => now - t.lastSeenSec <= 1.5);
+    }
     const confirmed = tracksRef.current.filter((t) => isStaticImage || t.hits >= MIN_VIDEO_HITS);
 
     const nextPoles = polesRef.current.map((pole) => {
@@ -188,6 +215,13 @@ export const LiveModelTester: React.FC = () => {
           if (0.78 >= target) {
             target = 0.78;
             reason = `Person #${tr.id} — ON`;
+          }
+          pole.lastActiveSec = now;
+        } else if (isStaticImage) {
+          const dimVal = CLASS_DISPLAY[tr.label] ? CLASS_DISPLAY[tr.label].targetDimPct / 100 : 0.9;
+          if (dimVal > target) {
+            target = dimVal;
+            reason = `${CLASS_DISPLAY[tr.label]?.label ?? tr.label} #${tr.id}`;
           }
           pole.lastActiveSec = now;
         } else if (tr.isParked) {
@@ -338,6 +372,7 @@ export const LiveModelTester: React.FC = () => {
           try {
             const res = await runnerRef.current.detect(vid, confRef.current);
             lastBoxesRef.current = res.boxes;
+            updateTracks(res.boxes, false);
             if (active) setLatencyMs(res.latencyMs);
           } catch {
             // ignore transient frame errors
@@ -345,9 +380,9 @@ export const LiveModelTester: React.FC = () => {
             busyRef.current = false;
           }
         }
-        stepTrackerAndPoles(lastBoxesRef.current, dt, false);
+        stepPoles(dt, false);
       } else if (mediaKind === 'image' && modelStatus === 'ready') {
-        stepTrackerAndPoles(lastBoxesRef.current, dt, true);
+        stepPoles(dt, true);
       }
 
       rafRef.current = requestAnimationFrame(tick);
@@ -371,9 +406,9 @@ export const LiveModelTester: React.FC = () => {
     if (!runnerRef.current || !imgRef.current || !runnerRef.current.modelName) return;
     const res = await runnerRef.current.detect(imgRef.current, confRef.current);
     lastBoxesRef.current = res.boxes;
-    tracksRef.current = [];
     setLatencyMs(res.latencyMs);
-    stepTrackerAndPoles(res.boxes, 0.05, true);
+    updateTracks(res.boxes, true);
+    stepPoles(0.05, true);
   };
 
   useEffect(() => {
