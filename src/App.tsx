@@ -3,7 +3,6 @@ import { ArrowRight } from 'lucide-react';
 import { LIGHTING_PROFILES } from './data/lighting';
 import { LiveModelTester } from './components/LiveModelTester';
 import { ClipGallery } from './components/ClipGallery';
-import { ConfigBuilder } from './components/ConfigBuilder';
 import { EnergyCalculator } from './components/EnergyCalculator';
 
 const HERO_IMG = '/src/assets/images/hero_smart_street_1798315854350.jpg';
@@ -47,8 +46,8 @@ export default function App() {
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-400">
-            <a href="#live-tester" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Live Tester
+            <a href="#live-demo" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Live Demo
             </a>
             <a href="#how-it-works" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
               How It Works
@@ -56,16 +55,16 @@ export default function App() {
             <a href="#energy" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
               Energy Impact
             </a>
-            <a href="#config-builder" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Corridor Map
+            <a href="#lighting-rules" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Lighting Rules
             </a>
           </nav>
 
           <a
-            href="#live-tester"
+            href="#live-demo"
             className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2 text-xs font-semibold text-[#080b10] transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
           >
-            <span>Test Model</span>
+            <span>Try Live</span>
             <ArrowRight className="h-3.5 w-3.5" />
           </a>
         </div>
@@ -102,17 +101,17 @@ export default function App() {
                 </p>
                 <div className="mt-8 flex flex-wrap items-center gap-5">
                   <a
-                    href="#live-tester"
+                    href="#live-demo"
                     className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-5 py-3 text-sm font-semibold text-[#080b10] transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
                   >
-                    <span>Test Your Model Live</span>
+                    <span>Try Live Demo</span>
                     <ArrowRight className="h-4 w-4" />
                   </a>
                   <a
-                    href="#config-builder"
+                    href="#how-it-works"
                     className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-200 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>Configure light poles</span>
+                    <span>See how it works</span>
                   </a>
                 </div>
               </div>
@@ -141,14 +140,14 @@ export default function App() {
           </div>
         </section>
 
-        <section id="live-tester" className="mx-auto max-w-[1200px] px-6 py-24">
+        <section id="live-demo" className="mx-auto max-w-[1200px] px-6 py-24">
           <div className="max-w-2xl">
-            <p className="text-xs font-medium text-amber-400 tracking-wide">Live Model Tester</p>
+            <p className="text-xs font-medium text-amber-400 tracking-wide">Live Demo</p>
             <h2 className="mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-white text-balance">
-              Drop in your ONNX model and test real street footage right here.
+              Test live detection on any street photo, video, or webcam.
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-slate-400">
-              Runs locally inside your browser using WebGPU or WebAssembly — no uploads, no servers. Test photos, videos, or a live webcam stream with optional low-light boosting and input scaling controls.
+              Runs right in your browser — pick a night sample scene, drop in a photo or video, or turn on your camera to watch detections control each streetlight pole in real time.
             </p>
           </div>
           <LiveModelTester />
@@ -289,21 +288,6 @@ export default function App() {
             </figcaption>
           </figure>
         </section>
-
-        <section id="config-builder" className="border-t border-white/8 bg-[#0b0f16] py-24">
-          <div className="mx-auto max-w-[1200px] px-6">
-            <div className="max-w-2xl">
-              <p className="text-xs font-medium text-amber-400 tracking-wide">Corridor Map</p>
-              <h2 className="mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-white text-balance">
-                Place streetlight poles and configure camera zones.
-              </h2>
-              <p className="mt-3 text-sm leading-relaxed text-slate-400">
-                Click the street grid to add poles, tune dimming thresholds, and export your corridor layout as JSON.
-              </p>
-            </div>
-            <ConfigBuilder />
-          </div>
-        </section>
       </main>
 
       <footer className="border-t border-white/8 bg-[#080b10] py-12">
@@ -314,8 +298,8 @@ export default function App() {
             <span>Autonomous multi-camera night street lighting system</span>
           </div>
           <div className="flex flex-wrap items-center gap-6">
-            <a href="#live-tester" className="hover:text-white transition-colors whitespace-nowrap">
-              Live Tester
+            <a href="#live-demo" className="hover:text-white transition-colors whitespace-nowrap">
+              Live Demo
             </a>
             <a href="#how-it-works" className="hover:text-white transition-colors whitespace-nowrap">
               How It Works
@@ -323,8 +307,8 @@ export default function App() {
             <a href="#energy" className="hover:text-white transition-colors whitespace-nowrap">
               Energy Impact
             </a>
-            <a href="#config-builder" className="hover:text-white transition-colors whitespace-nowrap">
-              Corridor Map
+            <a href="#lighting-rules" className="hover:text-white transition-colors whitespace-nowrap">
+              Lighting Rules
             </a>
           </div>
         </div>
