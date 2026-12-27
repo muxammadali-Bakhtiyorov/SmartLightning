@@ -1,6 +1,8 @@
 import * as ort from 'onnxruntime-web';
 
 ort.env.logLevel = 'error';
+ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+ort.env.wasm.numThreads = 1;
 
 export interface BrowserDetection {
   label: string;

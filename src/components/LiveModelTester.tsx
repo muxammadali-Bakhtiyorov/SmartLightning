@@ -428,11 +428,15 @@ export const LiveModelTester: React.FC = () => {
         });
         setDownloadProgress(null);
         setModelStatus('ready');
-      } catch {
+      } catch (err) {
         if (!cancelled) {
           setDownloadProgress(null);
           setModelStatus('error');
-          setErrorMsg('Could not load the detector right now. Please refresh to try again.');
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : 'Could not load the detector right now. Please refresh to try again.'
+          );
         }
       }
     };
@@ -882,7 +886,7 @@ export const LiveModelTester: React.FC = () => {
                   <video
                     ref={videoRef}
                     src={mediaKind === 'video' ? mediaUrl : undefined}
-                    crossOrigin="anonymous"
+                    crossOrigin={mediaUrl.startsWith('blob:') ? undefined : 'anonymous'}
                     loop
                     muted
                     playsInline
@@ -891,6 +895,14 @@ export const LiveModelTester: React.FC = () => {
                       const v = e.currentTarget;
                       if (v.videoWidth > 0 && v.videoHeight > 0) {
                         setFrameAspect(v.videoWidth / v.videoHeight);
+                      }
+                      setErrorMsg('');
+                    }}
+                    onError={() => {
+                      if (activeLiveCam) {
+                        setErrorMsg('Live camera stream requires the backend proxy (/api/jamcam).');
+                      } else if (mediaKind === 'video') {
+                        setErrorMsg('Could not play this video in your browser.');
                       }
                     }}
                     className="block max-h-[520px] max-w-full w-auto h-auto object-contain select-none"
