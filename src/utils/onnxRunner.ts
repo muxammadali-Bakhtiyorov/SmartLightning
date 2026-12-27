@@ -298,6 +298,19 @@ export class BrowserRfDetrRunner {
     if (!this.session) return { boxes: [], latencyMs: 0 };
 
     const t0 = performance.now();
+    const srcW =
+      source instanceof HTMLVideoElement
+        ? source.videoWidth || source.clientWidth || this.inW
+        : source instanceof HTMLImageElement
+          ? source.naturalWidth || source.width || this.inW
+          : source.width || this.inW;
+    const srcH =
+      source instanceof HTMLVideoElement
+        ? source.videoHeight || source.clientHeight || this.inH
+        : source instanceof HTMLImageElement
+          ? source.naturalHeight || source.height || this.inH
+          : source.height || this.inH;
+
     this.ctx.drawImage(source, 0, 0, this.inW, this.inH);
     const { data } = this.ctx.getImageData(0, 0, this.inW, this.inH);
 
@@ -347,22 +360,25 @@ export class BrowserRfDetrRunner {
     const rawBoxes: BrowserDetection[] = [];
     for (let q = 0; q < numQueries; q++) {
       const lOff = q * numClasses;
-      let bestId = 0;
+      // Score target road-user classes directly so multi-label accessories
+      // (umbrella, backpack, handbag) never overwrite a pedestrian on the same query.
+      let bestLabel: string | null = null;
       let bestProb = -1;
       for (let c = 0; c < numClasses; c++) {
+        const mapped = this.resolveClassName(c, numClasses);
+        if (!mapped) continue;
         const prob = sigmoid(logits[lOff + c]);
         if (prob > bestProb) {
           bestProb = prob;
-          bestId = c;
+          bestLabel = mapped;
         }
       }
 
-      const label = this.resolveClassName(bestId, numClasses);
-      if (!label) continue;
+      if (!bestLabel) continue;
 
-      // Safety bias: keep vehicle false positives strict, give pedestrians slight headroom
+      // Safety bias: give pedestrians extra sensitivity so dark clothing or umbrellas aren't missed
       const classThreshold =
-        label === 'person' ? Math.max(0.35, confThreshold - 0.08) : confThreshold;
+        bestLabel === 'person' ? Math.max(0.28, confThreshold - 0.15) : confThreshold;
       if (bestProb < classThreshold) continue;
 
       const dOff = q * 4;
@@ -384,12 +400,13 @@ export class BrowserRfDetrRunner {
       const w = x2 - x1;
       const h = y2 - y1;
       // Reject tiny noise specks (plates, leaves, reflections, curb highlights)
-      if (w < 0.025 || h < 0.025) continue;
+      if (w < 0.018 || h < 0.024) continue;
 
-      const aspect = w / Math.max(1e-4, h);
-      if (aspect > 3.8 || aspect < 0.24 || w * h > 0.78) continue;
+      // Compute aspect ratio in true source pixels so wide 16:9 frames never drop standing pedestrians
+      const pixelAspect = (w * srcW) / Math.max(1e-4, h * srcH);
+      if (pixelAspect > 4.5 || pixelAspect < 0.16 || w * h > 0.78) continue;
 
-      rawBoxes.push({ label, confidence: bestProb, x1, y1, x2, y2 });
+      rawBoxes.push({ label: bestLabel, confidence: bestProb, x1, y1, x2, y2 });
     }
 
     return {
