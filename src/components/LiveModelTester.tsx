@@ -1,14 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, MapPin, Pause, Play, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Camera, MapPin, Pause, Play, Radio, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { CLASS_DISPLAY } from '../data/lighting';
 import { clearCachedModel, loadCachedModel, saveCachedModel } from '../utils/modelCache';
 import { BrowserDetection, BrowserRfDetrRunner, downloadModelWithProgress } from '../utils/onnxRunner';
+
+interface PolePreset {
+  id: string;
+  x: number;
+  y: number;
+}
 
 interface PlacedPole {
   id: string;
   x: number;
   y: number;
-  radius: number;
   dim: number;
   targetDim: number;
   reason: string;
@@ -32,22 +37,105 @@ interface TrackedObj {
   box: BrowserDetection;
 }
 
-const DEFAULT_POLES: Omit<PlacedPole, 'dim' | 'targetDim' | 'reason' | 'lastActiveSec'>[] = [
-  { id: 'P1', x: 0.22, y: 0.72, radius: 0.2 },
-  { id: 'P2', x: 0.5, y: 0.66, radius: 0.2 },
-  { id: 'P3', x: 0.78, y: 0.72, radius: 0.2 },
+interface ScenePreset {
+  id: string;
+  label: string;
+  kind: 'image' | 'live';
+  url: string;
+  aspect: number; // width / height
+  poles: PolePreset[];
+}
+
+const DEFAULT_POLES: PolePreset[] = [
+  { id: 'P1', x: 0.22, y: 0.72 },
+  { id: 'P2', x: 0.5, y: 0.66 },
+  { id: 'P3', x: 0.78, y: 0.72 },
 ];
 
-const SAMPLE_PHOTOS = [
+const SAMPLE_SCENES: ScenePreset[] = [
   {
     id: 'crosswalk',
     label: 'Night Crosswalk',
+    kind: 'image',
     url: '/src/assets/images/gallery_crosswalk_night_1798377042395.jpg',
+    aspect: 16 / 9,
+    poles: [
+      { id: 'P1', x: 0.2, y: 0.5 },
+      { id: 'P2', x: 0.52, y: 0.42 },
+      { id: 'P3', x: 0.91, y: 0.46 },
+      { id: 'P4', x: 0.3, y: 0.72 },
+      { id: 'P5', x: 0.84, y: 0.7 },
+    ],
   },
   {
     id: 'avenue',
     label: 'Night Avenue',
+    kind: 'image',
     url: '/src/assets/images/gallery_avenue_traffic_1798377041939.jpg',
+    aspect: 16 / 9,
+    poles: [
+      { id: 'P1', x: 0.255, y: 0.735 },
+      { id: 'P2', x: 0.752, y: 0.585 },
+      { id: 'P3', x: 0.303, y: 0.365 },
+      { id: 'P4', x: 0.56, y: 0.445 },
+      { id: 'P5', x: 0.371, y: 0.32 },
+    ],
+  },
+];
+
+// Verified live public London street cameras (proxied through /api/jamcam for CORS-free frame detection)
+const LIVE_CAMERAS: ScenePreset[] = [
+  {
+    id: '00001.06511',
+    label: 'Victoria St',
+    kind: 'live',
+    url: '/api/jamcam/00001.06511.mp4',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.215, y: 0.505 },
+      { id: 'P2', x: 0.302, y: 0.655 },
+      { id: 'P3', x: 0.515, y: 0.905 },
+      { id: 'P4', x: 0.672, y: 0.688 },
+    ],
+  },
+  {
+    id: '00001.06590',
+    label: 'Strand',
+    kind: 'live',
+    url: '/api/jamcam/00001.06590.mp4',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.308, y: 0.925 },
+      { id: 'P2', x: 0.262, y: 0.535 },
+      { id: 'P3', x: 0.68, y: 0.545 },
+      { id: 'P4', x: 0.775, y: 0.785 },
+    ],
+  },
+  {
+    id: '00001.08858',
+    label: 'Oxford St',
+    kind: 'live',
+    url: '/api/jamcam/00001.08858.mp4',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.145, y: 0.67 },
+      { id: 'P2', x: 0.35, y: 0.67 },
+      { id: 'P3', x: 0.69, y: 0.65 },
+      { id: 'P4', x: 0.96, y: 0.855 },
+    ],
+  },
+  {
+    id: '00001.07450',
+    label: 'Piccadilly',
+    kind: 'live',
+    url: '/api/jamcam/00001.07450.mp4',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.165, y: 0.545 },
+      { id: 'P2', x: 0.38, y: 0.515 },
+      { id: 'P3', x: 0.575, y: 0.485 },
+      { id: 'P4', x: 0.84, y: 0.54 },
+    ],
   },
 ];
 
@@ -60,16 +148,10 @@ const DEFAULT_R2_SIZE_BYTES = 115506412;
 const MOVE_THRESHOLD = 0.012;
 const BASE_FLOOR_DIM = 0.08;
 const MIN_VIDEO_HITS = 3;
+const DEFAULT_POLE_RADIUS = 0.18;
 
-const MAP_W = 100;
-const MAP_H = 76;
-const MAP_PAD_X = 9;
-const MAP_PAD_Y = 12;
-const mapX = (nx: number) => MAP_PAD_X + nx * (MAP_W - MAP_PAD_X * 2);
-const mapY = (ny: number) => MAP_PAD_Y + ny * (MAP_H - MAP_PAD_Y * 2);
-
-function makeDefaultPoles(): PlacedPole[] {
-  return DEFAULT_POLES.map((p) => ({
+function buildPoles(presets: PolePreset[]): PlacedPole[] {
+  return presets.map((p) => ({
     ...p,
     dim: BASE_FLOOR_DIM,
     targetDim: BASE_FLOOR_DIM,
@@ -88,7 +170,8 @@ export const LiveModelTester: React.FC = () => {
   const mediaUrlRef = useRef<string | null>(null);
   const tracksRef = useRef<TrackedObj[]>([]);
   const nextTrackIdRef = useRef(1);
-  const polesRef = useRef<PlacedPole[]>(makeDefaultPoles());
+  const polesRef = useRef<PlacedPole[]>(buildPoles(DEFAULT_POLES));
+  const activePresetPolesRef = useRef<PolePreset[]>(DEFAULT_POLES);
   const clockRef = useRef(0);
   const lastFrameTimeRef = useRef(performance.now());
   const lastBoxesRef = useRef<BrowserDetection[]>([]);
@@ -97,13 +180,17 @@ export const LiveModelTester: React.FC = () => {
   const [downloadProgress, setDownloadProgress] = useState<{ loadedMb: number; totalMb: number } | null>(null);
   const [mediaKind, setMediaKind] = useState<'none' | 'image' | 'video' | 'webcam'>('none');
   const [mediaUrl, setMediaUrl] = useState<string>('');
+  const [activeSceneId, setActiveSceneId] = useState<string | null>(null);
+  const [showLiveMenu, setShowLiveMenu] = useState(false);
+  const [frameAspect, setFrameAspect] = useState<number>(16 / 9);
   const [playing, setPlaying] = useState(true);
   const [conf, setConf] = useState(0.55);
   const [parkedTimeout, setParkedTimeout] = useState(6);
+  const [poleRadius, setPoleRadius] = useState(DEFAULT_POLE_RADIUS);
   const [placePoleMode, setPlacePoleMode] = useState(false);
 
   const [uiTracks, setUiTracks] = useState<TrackedObj[]>([]);
-  const [uiPoles, setUiPoles] = useState<PlacedPole[]>(() => makeDefaultPoles());
+  const [uiPoles, setUiPoles] = useState<PlacedPole[]>(() => buildPoles(DEFAULT_POLES));
   const [latencyMs, setLatencyMs] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
@@ -111,6 +198,10 @@ export const LiveModelTester: React.FC = () => {
   confRef.current = conf;
   const parkedTimeoutRef = useRef(parkedTimeout);
   parkedTimeoutRef.current = parkedTimeout;
+  const poleRadiusRef = useRef(poleRadius);
+  poleRadiusRef.current = poleRadius;
+  const frameAspectRef = useRef(frameAspect);
+  frameAspectRef.current = frameAspect;
 
   const updateTracks = (detections: BrowserDetection[], isStaticImage = false) => {
     const now = clockRef.current;
@@ -197,6 +288,8 @@ export const LiveModelTester: React.FC = () => {
   const stepPoles = (dt: number, isStaticImage = false) => {
     clockRef.current += dt;
     const now = clockRef.current;
+    const radius = poleRadiusRef.current;
+    const aspect = frameAspectRef.current;
 
     if (!isStaticImage) {
       tracksRef.current = tracksRef.current.filter((t) => now - t.lastSeenSec <= 1.5);
@@ -208,8 +301,11 @@ export const LiveModelTester: React.FC = () => {
       let reason = 'Off — empty';
 
       for (const tr of confirmed) {
-        const dist = Math.hypot(tr.x - pole.x, tr.y - pole.y);
-        if (dist > pole.radius) continue;
+        // Measure distance in true frame width units so visual circles match hit detection identically
+        const dx = tr.x - pole.x;
+        const dy = (tr.y - pole.y) / aspect;
+        const dist = Math.hypot(dx, dy);
+        if (dist > radius) continue;
 
         if (tr.label === 'person') {
           if (0.78 >= target) {
@@ -395,11 +491,28 @@ export const LiveModelTester: React.FC = () => {
     };
   }, [mediaKind, modelStatus]);
 
+  // Refresh active live street camera clip every 3 minutes
+  useEffect(() => {
+    const activeLive = LIVE_CAMERAS.find((c) => c.id === activeSceneId);
+    if (!activeLive || mediaKind !== 'video') return;
+    const timer = window.setInterval(() => {
+      setMediaUrl(`${activeLive.url}?t=${Date.now()}`);
+    }, 180_000);
+    return () => window.clearInterval(timer);
+  }, [activeSceneId, mediaKind]);
+
   const stopWebcam = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+  };
+
+  const applyPoles = (presets: PolePreset[]) => {
+    activePresetPolesRef.current = presets;
+    const built = buildPoles(presets);
+    polesRef.current = built;
+    setUiPoles(built);
   };
 
   const runOnceOnImage = async () => {
@@ -421,10 +534,13 @@ export const LiveModelTester: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     stopWebcam();
+    setShowLiveMenu(false);
     setErrorMsg('');
+    setActiveSceneId(null);
     tracksRef.current = [];
     lastBoxesRef.current = [];
     setUiTracks([]);
+    applyPoles(DEFAULT_POLES);
     if (mediaUrlRef.current) URL.revokeObjectURL(mediaUrlRef.current);
     const url = URL.createObjectURL(file);
     mediaUrlRef.current = url;
@@ -437,25 +553,39 @@ export const LiveModelTester: React.FC = () => {
     }
   };
 
-  const handleLoadSamplePhoto = (url: string) => {
+  const handleSelectScene = (scene: ScenePreset) => {
     stopWebcam();
     setErrorMsg('');
     tracksRef.current = [];
     lastBoxesRef.current = [];
     setUiTracks([]);
+    setActiveSceneId(scene.id);
+    setFrameAspect(scene.aspect);
+    applyPoles(scene.poles);
     if (mediaUrlRef.current) {
       URL.revokeObjectURL(mediaUrlRef.current);
       mediaUrlRef.current = null;
     }
-    setMediaUrl(url);
-    setMediaKind('image');
+    if (scene.kind === 'live') {
+      setShowLiveMenu(true);
+      setMediaUrl(`${scene.url}?t=${Date.now()}`);
+      setMediaKind('video');
+      setPlaying(true);
+    } else {
+      setShowLiveMenu(false);
+      setMediaUrl(scene.url);
+      setMediaKind('image');
+    }
   };
 
   const handleStartWebcam = async () => {
     setErrorMsg('');
+    setShowLiveMenu(false);
+    setActiveSceneId(null);
     tracksRef.current = [];
     lastBoxesRef.current = [];
     setUiTracks([]);
+    applyPoles(DEFAULT_POLES);
     if (mediaUrlRef.current) {
       URL.revokeObjectURL(mediaUrlRef.current);
       mediaUrlRef.current = null;
@@ -463,6 +593,7 @@ export const LiveModelTester: React.FC = () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
       streamRef.current = stream;
+      setFrameAspect(16 / 9);
       setMediaKind('webcam');
       setPlaying(true);
       window.setTimeout(() => {
@@ -484,10 +615,12 @@ export const LiveModelTester: React.FC = () => {
     }
     setMediaUrl('');
     setMediaKind('none');
+    setActiveSceneId(null);
     tracksRef.current = [];
     lastBoxesRef.current = [];
     setUiTracks([]);
     setLatencyMs(0);
+    applyPoles(DEFAULT_POLES);
   };
 
   const togglePlay = () => {
@@ -505,14 +638,13 @@ export const LiveModelTester: React.FC = () => {
   const handleMediaClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!placePoleMode) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(0.04, Math.min(0.96, (e.clientX - rect.left) / rect.width));
-    const y = Math.max(0.08, Math.min(0.96, (e.clientY - rect.top) / rect.height));
+    const x = Math.max(0.03, Math.min(0.97, (e.clientX - rect.left) / rect.width));
+    const y = Math.max(0.06, Math.min(0.97, (e.clientY - rect.top) / rect.height));
     const nextIdx = polesRef.current.length + 1;
     const newPole: PlacedPole = {
       id: `P${nextIdx}`,
       x,
       y,
-      radius: 0.2,
       dim: 0,
       targetDim: 0,
       reason: 'Off — empty',
@@ -523,7 +655,7 @@ export const LiveModelTester: React.FC = () => {
   };
 
   const handleResetPoles = () => {
-    const fresh = makeDefaultPoles();
+    const fresh = buildPoles(activePresetPolesRef.current);
     polesRef.current = fresh;
     setUiPoles(fresh);
   };
@@ -543,6 +675,13 @@ export const LiveModelTester: React.FC = () => {
       ? Math.min(100, Math.round((downloadProgress.loadedMb / downloadProgress.totalMb) * 100))
       : 0;
 
+  // Map coordinate space matches the exact aspect ratio of the active camera view (1:1 pole alignment)
+  const mapW = 100;
+  const mapH = Math.max(40, Math.min(100, Math.round((100 / frameAspect) * 10) / 10));
+  const mapRadius = poleRadius * mapW;
+
+  const activeLiveCam = LIVE_CAMERAS.some((c) => c.id === activeSceneId);
+
   return (
     <div className="mt-10 overflow-hidden rounded-xl border border-white/10 bg-[#0d121a]">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/8 bg-[#111722] px-5 py-3.5">
@@ -559,6 +698,18 @@ export const LiveModelTester: React.FC = () => {
           >
             <Camera className="h-3.5 w-3.5 text-emerald-400" />
             <span>Webcam</span>
+          </button>
+
+          <button
+            onClick={() => setShowLiveMenu((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              showLiveMenu || activeLiveCam
+                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                : 'bg-white/5 border-white/12 text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            <Radio className="h-3.5 w-3.5 text-sky-400" />
+            <span>Live Street Cam</span>
           </button>
 
           <button
@@ -603,9 +754,22 @@ export const LiveModelTester: React.FC = () => {
               step={0.05}
               value={conf}
               onChange={(e) => setConf(Number(e.target.value))}
-              className="w-20 accent-amber-500 cursor-pointer"
+              className="w-16 accent-amber-500 cursor-pointer"
             />
             <span className="font-mono tabular-nums text-white w-8 text-right">{Math.round(conf * 100)}%</span>
+          </label>
+          <label className="flex items-center gap-2 whitespace-nowrap" title="Adjust coverage diameter for all poles at once">
+            <span>Pole Size</span>
+            <input
+              type="range"
+              min={0.06}
+              max={0.42}
+              step={0.01}
+              value={poleRadius}
+              onChange={(e) => setPoleRadius(Number(e.target.value))}
+              className="w-16 accent-amber-500 cursor-pointer"
+            />
+            <span className="font-mono tabular-nums text-amber-300 w-8 text-right">{Math.round(poleRadius * 100)}%</span>
           </label>
           <label className="flex items-center gap-2 whitespace-nowrap">
             <span>Park Off</span>
@@ -616,12 +780,34 @@ export const LiveModelTester: React.FC = () => {
               step={1}
               value={parkedTimeout}
               onChange={(e) => setParkedTimeout(Number(e.target.value))}
-              className="w-20 accent-amber-500 cursor-pointer"
+              className="w-16 accent-amber-500 cursor-pointer"
             />
-            <span className="font-mono tabular-nums text-amber-300 w-7 text-right">{parkedTimeout}s</span>
+            <span className="font-mono tabular-nums text-slate-200 w-6 text-right">{parkedTimeout}s</span>
           </label>
         </div>
       </div>
+
+      {showLiveMenu && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-white/8 bg-[#0b1017] px-5 py-2.5 text-xs">
+          <span className="text-slate-400 mr-1">London live cams:</span>
+          {LIVE_CAMERAS.map((cam) => {
+            const active = activeSceneId === cam.id;
+            return (
+              <button
+                key={cam.id}
+                onClick={() => handleSelectScene(cam)}
+                className={`rounded-md border px-3 py-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-medium'
+                    : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                {cam.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {downloadProgress && (
         <div className="border-b border-white/8 bg-[#0b1017] px-5 py-2.5">
@@ -641,29 +827,29 @@ export const LiveModelTester: React.FC = () => {
             <div className="px-6 py-14 text-center max-w-md">
               <p className="text-lg font-semibold text-white">Try LumenPath live</p>
               <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                Pick a night sample scene, choose a photo or video from your device, or turn on your webcam.
+                Test on a live London street camera, pick a night sample scene, choose a photo or video, or use your webcam.
               </p>
 
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-                <label className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#080b10] hover:bg-amber-400 cursor-pointer">
+                <button
+                  onClick={() => handleSelectScene(LIVE_CAMERAS[0])}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#080b10] hover:bg-amber-400 cursor-pointer"
+                >
+                  <Radio className="h-3.5 w-3.5" />
+                  <span>Open Live Street Cam</span>
+                </button>
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
                   <span>Choose Photo / Video</span>
                   <input type="file" accept="image/*,video/*" onChange={handleUploadMedia} className="hidden" />
                 </label>
-                <button
-                  onClick={handleStartWebcam}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  <Camera className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Use Webcam</span>
-                </button>
               </div>
 
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                {SAMPLE_PHOTOS.map((s) => (
+                {SAMPLE_SCENES.map((s) => (
                   <button
                     key={s.id}
-                    onClick={() => handleLoadSamplePhoto(s.url)}
+                    onClick={() => handleSelectScene(s)}
                     className="rounded-md border border-white/12 bg-white/5 px-3 py-1.5 text-xs text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
                   >
                     {s.label}
@@ -682,7 +868,11 @@ export const LiveModelTester: React.FC = () => {
                     ref={imgRef}
                     src={mediaUrl}
                     alt="Active detection frame"
-                    onLoad={() => {
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                        setFrameAspect(img.naturalWidth / img.naturalHeight);
+                      }
                       if (modelStatus === 'ready') void runOnceOnImage();
                     }}
                     className="block max-h-[520px] max-w-full w-auto h-auto object-contain select-none"
@@ -692,27 +882,39 @@ export const LiveModelTester: React.FC = () => {
                   <video
                     ref={videoRef}
                     src={mediaKind === 'video' ? mediaUrl : undefined}
+                    crossOrigin="anonymous"
                     loop
                     muted
                     playsInline
                     autoPlay
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      if (v.videoWidth > 0 && v.videoHeight > 0) {
+                        setFrameAspect(v.videoWidth / v.videoHeight);
+                      }
+                    }}
                     className="block max-h-[520px] max-w-full w-auto h-auto object-contain select-none"
                   />
                 )}
 
-                <div className="pointer-events-none absolute inset-0">
+                {/* Ground-aligned glow circles matching the exact Live Lamp Map coordinates & global radius */}
+                <div className="pointer-events-none absolute inset-0 overflow-hidden">
                   {uiPoles.map((p) => (
                     <div
                       key={p.id}
                       className="absolute -translate-x-1/2 -translate-y-1/2"
-                      style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }}
+                      style={{
+                        left: `${p.x * 100}%`,
+                        top: `${p.y * 100}%`,
+                        width: `${poleRadius * 200}%`,
+                        aspectRatio: '1 / 1',
+                      }}
                     >
                       <div
-                        className="rounded-full transition-opacity duration-200"
+                        className="h-full w-full rounded-full transition-opacity duration-200"
                         style={{
-                          width: 96,
-                          height: 96,
-                          background: `radial-gradient(circle, rgba(251,191,36,${(p.dim * 0.55).toFixed(2)}) 0%, rgba(251,191,36,0) 70%)`,
+                          background: `radial-gradient(circle, rgba(251,191,36,${(p.dim * 0.45).toFixed(2)}) 0%, rgba(251,191,36,0) 70%)`,
+                          border: p.dim > 0.2 ? '1px solid rgba(251,191,36,0.38)' : '1px dashed rgba(148,163,184,0.28)',
                         }}
                       />
                       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
@@ -750,11 +952,7 @@ export const LiveModelTester: React.FC = () => {
                           style={{ backgroundColor: boxColor }}
                         >
                           #{tr.id} {meta.label}{' '}
-                          {tr.label === 'person'
-                            ? 'ON'
-                            : tr.isParked
-                              ? 'PARKED'
-                              : `${Math.round(tr.confidence * 100)}%`}
+                          {tr.isParked ? 'PARKED' : `${Math.round(tr.confidence * 100)}%`}
                         </div>
                       </div>
                     );
@@ -776,13 +974,13 @@ export const LiveModelTester: React.FC = () => {
             <div className="flex items-center justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm font-semibold text-white">Live Lamp Map</h3>
-                <p className="text-[11px] text-slate-400">Synced to the camera view</p>
+                <p className="text-[11px] text-slate-400">1:1 synced to camera view</p>
               </div>
               <div className="flex items-center gap-1">
                 <button
                   onClick={handleResetPoles}
                   className="p-1.5 rounded border border-white/10 text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
-                  title="Reset poles"
+                  title="Reset poles for this camera"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
@@ -797,35 +995,34 @@ export const LiveModelTester: React.FC = () => {
             </div>
 
             <svg
-              viewBox={`0 0 ${MAP_W} ${MAP_H}`}
+              viewBox={`0 0 ${mapW} ${mapH}`}
               className="w-full h-auto rounded-lg border border-white/10 bg-[#070a0f] block"
             >
-              {[0.2, 0.4, 0.6, 0.8].map((gx) => (
-                <line key={gx} x1={mapX(gx)} y1={0} x2={mapX(gx)} y2={MAP_H} stroke="rgba(255,255,255,0.05)" strokeWidth="0.4" />
+              {[0.25, 0.5, 0.75].map((gx) => (
+                <line key={gx} x1={gx * mapW} y1={0} x2={gx * mapW} y2={mapH} stroke="rgba(255,255,255,0.05)" strokeWidth="0.35" />
               ))}
               {[0.25, 0.5, 0.75].map((gy) => (
-                <line key={gy} x1={0} y1={mapY(gy)} x2={MAP_W} y2={mapY(gy)} stroke="rgba(255,255,255,0.05)" strokeWidth="0.4" />
+                <line key={gy} x1={0} y1={gy * mapH} x2={mapW} y2={gy * mapH} stroke="rgba(255,255,255,0.05)" strokeWidth="0.35" />
               ))}
 
               {uiPoles.map((p) => {
-                const px = mapX(p.x);
-                const py = mapY(p.y);
-                const r = p.radius * 68;
+                const px = p.x * mapW;
+                const py = p.y * mapH;
                 const lit = p.dim > 0.2;
                 const anchor = p.x < 0.16 ? 'start' : p.x > 0.84 ? 'end' : 'middle';
-                const labelY = p.y < 0.18 ? py + 6.2 : py - 3.6;
+                const labelY = p.y < 0.15 ? py + 5.5 : py - 3.2;
                 return (
                   <g key={p.id}>
                     <circle
                       cx={px}
                       cy={py}
-                      r={r}
+                      r={mapRadius}
                       fill={lit ? `rgba(251,191,36,${(0.08 + p.dim * 0.34).toFixed(2)})` : 'rgba(51,65,85,0.14)'}
                       stroke={lit ? 'rgba(251,191,36,0.75)' : 'rgba(100,116,139,0.45)'}
-                      strokeWidth="0.6"
+                      strokeWidth="0.55"
                       strokeDasharray={lit ? undefined : '2 1.5'}
                     />
-                    <circle cx={px} cy={py} r="2.1" fill={lit ? '#fbbf24' : '#475569'} />
+                    <circle cx={px} cy={py} r="1.9" fill={lit ? '#fbbf24' : '#475569'} />
                     <text
                       x={px}
                       y={labelY}
@@ -841,27 +1038,27 @@ export const LiveModelTester: React.FC = () => {
               })}
 
               {uiTracks.map((tr) => {
-                const tx = mapX(tr.x);
-                const ty = mapY(tr.y);
+                const tx = tr.x * mapW;
+                const ty = tr.y * mapH;
                 const col = tr.isParked ? '#64748b' : CLASS_DISPLAY[tr.label]?.color ?? '#fbbf24';
                 const anchor = tr.x > 0.72 ? 'end' : 'start';
-                const labelX = tr.x > 0.72 ? tx - 2.6 : tx + 2.6;
+                const labelX = tr.x > 0.72 ? tx - 2.4 : tx + 2.4;
                 return (
                   <g key={tr.id}>
                     {!tr.isParked && tr.speed >= MOVE_THRESHOLD && (
                       <line
                         x1={tx}
                         y1={ty}
-                        x2={Math.max(4, Math.min(MAP_W - 4, tx + tr.vx * 30))}
-                        y2={Math.max(4, Math.min(MAP_H - 4, ty + tr.vy * 22))}
+                        x2={Math.max(3, Math.min(mapW - 3, tx + tr.vx * 26))}
+                        y2={Math.max(3, Math.min(mapH - 3, ty + tr.vy * 26))}
                         stroke={col}
-                        strokeWidth="0.9"
+                        strokeWidth="0.85"
                       />
                     )}
-                    <circle cx={tx} cy={ty} r="1.9" fill={col} />
+                    <circle cx={tx} cy={ty} r="1.7" fill={col} />
                     <text
                       x={labelX}
-                      y={ty + 1.1}
+                      y={ty + 1.0}
                       textAnchor={anchor}
                       fill={col}
                       fontSize="2.7"
@@ -874,7 +1071,7 @@ export const LiveModelTester: React.FC = () => {
               })}
 
               {uiPoles.length === 0 && (
-                <text x={MAP_W / 2} y={MAP_H / 2} textAnchor="middle" fill="#64748b" fontSize="3.4">
+                <text x={mapW / 2} y={mapH / 2} textAnchor="middle" fill="#64748b" fontSize="3.4">
                   Enable &quot;Place Poles&quot; &amp; click video
                 </text>
               )}
