@@ -57,6 +57,12 @@ const SAMPLE_PHOTOS = [
   },
 ];
 
+const DEFAULT_R2_MODEL_URL =
+  'https://pub-faa3f6c010734cf69fdf999760c3566f.r2.dev/rfdetr-coco.onnx';
+const DEFAULT_R2_LABELS_URL =
+  'https://pub-faa3f6c010734cf69fdf999760c3566f.r2.dev/labels_coco.json';
+const DEFAULT_R2_SIZE_BYTES = 115506412;
+
 const MOVE_THRESHOLD = 0.012; // normalized screen units / sec
 const BASE_FLOOR_DIM = 0.08; // nearly off standby when no active moving target or human
 const MIN_VIDEO_HITS = 3; // Require 3 consecutive/matching detections on video/webcam to drop 1-frame ghosts
@@ -100,10 +106,10 @@ export const LiveModelTester: React.FC = () => {
   const [downloadProgress, setDownloadProgress] = useState<{ loadedMb: number; totalMb: number } | null>(null);
   const [showUrlBar, setShowUrlBar] = useState(false);
   const [r2ModelUrl, setR2ModelUrl] = useState(
-    () => (import.meta.env.VITE_DEFAULT_MODEL_URL as string | undefined) || ''
+    () => (import.meta.env.VITE_DEFAULT_MODEL_URL as string | undefined) || DEFAULT_R2_MODEL_URL
   );
   const [r2LabelsUrl, setR2LabelsUrl] = useState(
-    () => (import.meta.env.VITE_DEFAULT_LABELS_URL as string | undefined) || ''
+    () => (import.meta.env.VITE_DEFAULT_LABELS_URL as string | undefined) || DEFAULT_R2_LABELS_URL
   );
   const [labelsName, setLabelsName] = useState<string>('Auto (COCO-91 defaults)');
   const [mediaKind, setMediaKind] = useState<'none' | 'image' | 'video' | 'webcam'>('none');
@@ -286,23 +292,27 @@ export const LiveModelTester: React.FC = () => {
         }
       }
 
-      // Auto-load from Cloudflare R2 (VITE_DEFAULT_MODEL_URL) or optional /models/rfdetr-coco.onnx
+      // Auto-load from Cloudflare R2 (env override or configured default bucket)
       try {
-        const envModelUrl = ((import.meta.env.VITE_DEFAULT_MODEL_URL as string | undefined) || '').trim();
-        const envLabelsUrl = ((import.meta.env.VITE_DEFAULT_LABELS_URL as string | undefined) || '').trim();
+        const envModelUrl = (
+          (import.meta.env.VITE_DEFAULT_MODEL_URL as string | undefined) || DEFAULT_R2_MODEL_URL
+        ).trim();
+        const envLabelsUrl = (
+          (import.meta.env.VITE_DEFAULT_LABELS_URL as string | undefined) || DEFAULT_R2_LABELS_URL
+        ).trim();
         const customUrl = envModelUrl || '/models/rfdetr-coco.onnx';
         const head = await fetch(customUrl, { method: 'HEAD' });
         const ct = head.headers.get('content-type') || '';
         if (!cancelled && head.ok && !ct.includes('text/html')) {
-          const filename = customUrl.split('/').pop()?.split('?')[0] || 'rfdetr-lumenpath.onnx';
+          const filename = customUrl.split('/').pop()?.split('?')[0] || 'rfdetr-coco.onnx';
           setModelStatus('loading');
           setModelInfo(envModelUrl ? `Fetching ${filename} from Cloudflare R2…` : 'Loading site default model…');
-          const buf = await downloadModelWithProgress(customUrl, 45 * 1024 * 1024, (loaded, total) => {
+          const buf = await downloadModelWithProgress(customUrl, DEFAULT_R2_SIZE_BYTES, (loaded, total) => {
             if (!cancelled) {
               setDownloadProgress({ loadedMb: loaded / 1048576, totalMb: total / 1048576 });
             }
           });
-          // Try explicit labels URL, or sibling labels.json in the same R2 folder
+          // Load explicit labels URL, or sibling labels.json in the same R2 folder
           const guessedLabelsUrl =
             envLabelsUrl || (envModelUrl ? envModelUrl.replace(/[^/?#]+(\?.*)?$/, 'labels.json') : '');
           if (guessedLabelsUrl) {
@@ -311,7 +321,8 @@ export const LiveModelTester: React.FC = () => {
               if (lRes.ok) {
                 const lJson = (await lRes.json()) as Record<string, string>;
                 runner.setLabels(lJson);
-                if (!cancelled) setLabelsName('labels.json (R2)');
+                const labelFile = guessedLabelsUrl.split('/').pop()?.split('?')[0] || 'labels.json';
+                if (!cancelled) setLabelsName(`${labelFile} (R2)`);
               }
             } catch {
               // Optional labels file missing — fall back to COCO defaults
