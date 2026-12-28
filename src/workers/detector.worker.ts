@@ -82,6 +82,18 @@ let customLabels: Record<number, string> | null = null;
 let canvas: OffscreenCanvas | null = null;
 let ctx: OffscreenCanvasRenderingContext2D | null = null;
 let inputBuffer: Float32Array | null = null;
+let bufferPadKey = '';
+
+function fillLetterboxPadding(buf: Float32Array, plane: number, normalized: boolean) {
+  const g = 114 / 255;
+  if (normalized) {
+    buf.fill((g - MEAN[0]) / STD[0], 0, plane);
+    buf.fill((g - MEAN[1]) / STD[1], plane, 2 * plane);
+    buf.fill((g - MEAN[2]) / STD[2], 2 * plane, 3 * plane);
+  } else {
+    buf.fill(g);
+  }
+}
 
 function sigmoid(x: number): number {
   if (x < -40) return 0;
@@ -208,6 +220,7 @@ async function handleLoad(msg: Extract<InboundMsg, { type: 'load' }>) {
 
   ensureCanvas(inW, inH);
   inputBuffer = new Float32Array(3 * inW * inH);
+  bufferPadKey = '';
 
   self.postMessage({
     type: 'loaded',
@@ -235,6 +248,7 @@ async function handleDetect(msg: Extract<InboundMsg, { type: 'detect' }>) {
     const requiredLen = 3 * plane;
     if (!inputBuffer || inputBuffer.length !== requiredLen) {
       inputBuffer = new Float32Array(requiredLen);
+      bufferPadKey = '';
     }
     const floatData = inputBuffer;
 
@@ -246,35 +260,70 @@ async function handleDetect(msg: Extract<InboundMsg, { type: 'detect' }>) {
       const scale = Math.min(inW / srcW, inH / srcH);
       drawW = Math.max(1, Math.round(srcW * scale));
       drawH = Math.max(1, Math.round(srcH * scale));
-      drawCtx.fillStyle = '#727272';
-      drawCtx.fillRect(0, 0, inW, inH);
+      const padKey = `${drawW}x${drawH}:${normalizeInput ? 1 : 0}`;
+      if (padKey !== bufferPadKey) {
+        fillLetterboxPadding(floatData, plane, normalizeInput);
+        bufferPadKey = padKey;
+      }
       drawCtx.drawImage(bitmap, 0, 0, drawW, drawH);
     } else {
       drawCtx.drawImage(bitmap, 0, 0, inW, inH);
     }
 
-    const { data } = drawCtx.getImageData(0, 0, inW, inH);
+    const { data } = drawCtx.getImageData(0, 0, drawW, drawH);
     const inv255 = 1 / 255;
 
-    if (normalizeInput) {
-      for (let i = 0; i < plane; i++) {
-        const p = i * 4;
-        const r = nightBoost ? NIGHT_LUT[data[p]] : data[p];
-        const g = nightBoost ? NIGHT_LUT[data[p + 1]] : data[p + 1];
-        const b = nightBoost ? NIGHT_LUT[data[p + 2]] : data[p + 2];
-        floatData[i] = (r * inv255 - MEAN[0]) / STD[0];
-        floatData[plane + i] = (g * inv255 - MEAN[1]) / STD[1];
-        floatData[2 * plane + i] = (b * inv255 - MEAN[2]) / STD[2];
+    if (drawW === inW && drawH === inH) {
+      if (normalizeInput) {
+        for (let i = 0; i < plane; i++) {
+          const p = i * 4;
+          const r = nightBoost ? NIGHT_LUT[data[p]] : data[p];
+          const g = nightBoost ? NIGHT_LUT[data[p + 1]] : data[p + 1];
+          const b = nightBoost ? NIGHT_LUT[data[p + 2]] : data[p + 2];
+          floatData[i] = (r * inv255 - MEAN[0]) / STD[0];
+          floatData[plane + i] = (g * inv255 - MEAN[1]) / STD[1];
+          floatData[2 * plane + i] = (b * inv255 - MEAN[2]) / STD[2];
+        }
+      } else {
+        for (let i = 0; i < plane; i++) {
+          const p = i * 4;
+          const r = nightBoost ? NIGHT_LUT[data[p]] : data[p];
+          const g = nightBoost ? NIGHT_LUT[data[p + 1]] : data[p + 1];
+          const b = nightBoost ? NIGHT_LUT[data[p + 2]] : data[p + 2];
+          floatData[i] = r * inv255;
+          floatData[plane + i] = g * inv255;
+          floatData[2 * plane + i] = b * inv255;
+        }
+      }
+    } else if (normalizeInput) {
+      for (let y = 0; y < drawH; y++) {
+        const srcRow = y * drawW;
+        const dstRow = y * inW;
+        for (let x = 0; x < drawW; x++) {
+          const p = (srcRow + x) * 4;
+          const idx = dstRow + x;
+          const r = nightBoost ? NIGHT_LUT[data[p]] : data[p];
+          const g = nightBoost ? NIGHT_LUT[data[p + 1]] : data[p + 1];
+          const b = nightBoost ? NIGHT_LUT[data[p + 2]] : data[p + 2];
+          floatData[idx] = (r * inv255 - MEAN[0]) / STD[0];
+          floatData[plane + idx] = (g * inv255 - MEAN[1]) / STD[1];
+          floatData[2 * plane + idx] = (b * inv255 - MEAN[2]) / STD[2];
+        }
       }
     } else {
-      for (let i = 0; i < plane; i++) {
-        const p = i * 4;
-        const r = nightBoost ? NIGHT_LUT[data[p]] : data[p];
-        const g = nightBoost ? NIGHT_LUT[data[p + 1]] : data[p + 1];
-        const b = nightBoost ? NIGHT_LUT[data[p + 2]] : data[p + 2];
-        floatData[i] = r * inv255;
-        floatData[plane + i] = g * inv255;
-        floatData[2 * plane + i] = b * inv255;
+      for (let y = 0; y < drawH; y++) {
+        const srcRow = y * drawW;
+        const dstRow = y * inW;
+        for (let x = 0; x < drawW; x++) {
+          const p = (srcRow + x) * 4;
+          const idx = dstRow + x;
+          const r = nightBoost ? NIGHT_LUT[data[p]] : data[p];
+          const g = nightBoost ? NIGHT_LUT[data[p + 1]] : data[p + 1];
+          const b = nightBoost ? NIGHT_LUT[data[p + 2]] : data[p + 2];
+          floatData[idx] = r * inv255;
+          floatData[plane + idx] = g * inv255;
+          floatData[2 * plane + idx] = b * inv255;
+        }
       }
     }
 

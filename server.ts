@@ -15,8 +15,63 @@ const ALLOWED_JAMCAM_IDS = new Set([
   '00001.07450', // Piccadilly Circus
 ]);
 
+interface CctvClip {
+  index: number;
+  id: string;
+  label: string;
+  timestamp: string;
+  url: string;
+}
+
+const CCTV_DATASET_API =
+  'https://huggingface.co/api/datasets/EYEDOL/brb-traffic-videos_RESIZED/tree/main/normanniles1?limit=1000';
+const CCTV_RESOLVE_BASE =
+  'https://huggingface.co/datasets/EYEDOL/brb-traffic-videos_RESIZED/resolve/main/';
+const CCTV_CACHE_MS = 60 * 60 * 1000;
+let cctvCache: { fetchedAt: number; clips: CctvClip[] } | null = null;
+
 async function startServer() {
   const app = express();
+
+  app.get('/api/cctv-archive', async (_req, res) => {
+    const now = Date.now();
+    if (cctvCache && now - cctvCache.fetchedAt < CCTV_CACHE_MS) {
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.json({ clips: cctvCache.clips });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(CCTV_DATASET_API);
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: 'CCTV archive index unavailable' });
+        return;
+      }
+      const items = (await upstream.json()) as { path: string; type: string; size?: number }[];
+      const mp4s = items
+        .filter((f) => f.type === 'file' && f.path.endsWith('.mp4'))
+        .sort((a, b) => a.path.localeCompare(b.path));
+
+      const clips: CctvClip[] = mp4s.map((f, index) => {
+        const m = f.path.match(/(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})-(\d{2})/);
+        const label = m ? `${m[2]}:${m[3]}` : `Clip ${index + 1}`;
+        const timestamp = m ? `${m[1]} ${m[2]}:${m[3]}:${m[4]}` : '';
+        return {
+          index,
+          id: f.path.replace(/^.*\//, '').replace(/\.mp4$/, ''),
+          label,
+          timestamp,
+          url: `${CCTV_RESOLVE_BASE}${encodeURI(f.path)}`,
+        };
+      });
+
+      cctvCache = { fetchedAt: now, clips };
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.json({ clips });
+    } catch {
+      res.status(502).json({ error: 'Failed to load CCTV archive' });
+    }
+  });
 
   app.get('/api/jamcam/:id', async (req, res) => {
     const rawId = req.params.id.replace(/\.mp4$/i, '');

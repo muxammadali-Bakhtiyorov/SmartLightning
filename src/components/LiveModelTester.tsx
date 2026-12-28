@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import Hls from 'hls.js';
-import { Camera, MapPin, Pause, Play, Radio, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Clock, MapPin, Pause, Play, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { CLASS_DISPLAY } from '../data/lighting';
 import { clearCachedModel, loadCachedModel, saveCachedModel } from '../utils/modelCache';
 import {
@@ -46,7 +45,7 @@ interface TrackedObj {
 interface ScenePreset {
   id: string;
   label: string;
-  kind: 'image' | 'live';
+  kind: 'image' | 'video';
   url: string;
   aspect: number; // width / height
   poles: PolePreset[];
@@ -56,6 +55,20 @@ const DEFAULT_POLES: PolePreset[] = [
   { id: 'P1', x: 0.22, y: 0.72 },
   { id: 'P2', x: 0.5, y: 0.66 },
   { id: 'P3', x: 0.78, y: 0.72 },
+];
+
+interface CctvClip {
+  index: number;
+  id: string;
+  label: string;
+  timestamp: string;
+  url: string;
+}
+
+const ARCHIVE_DEFAULT_POLES: PolePreset[] = [
+  { id: 'P1', x: 0.24, y: 0.68 },
+  { id: 'P2', x: 0.52, y: 0.56 },
+  { id: 'P3', x: 0.78, y: 0.66 },
 ];
 
 const SAMPLE_SCENES: ScenePreset[] = [
@@ -89,128 +102,16 @@ const SAMPLE_SCENES: ScenePreset[] = [
   },
 ];
 
-// Fast looping London JamCams (~114 KB native MP4 via /api/jamcam proxy — instant start, zero HLS)
-// Plus optional HD Seattle HLS cameras below.
-const LIVE_CAMERAS: (ScenePreset & { group: 'fast' | 'hls' })[] = [
-  {
-    id: 'tfl-victoria',
-    label: 'Victoria St',
-    kind: 'live',
-    group: 'fast',
-    url: '/api/jamcam/00001.06511',
-    aspect: 352 / 288,
-    poles: [
-      { id: 'P1', x: 0.24, y: 0.62 },
-      { id: 'P2', x: 0.56, y: 0.52 },
-      { id: 'P3', x: 0.78, y: 0.68 },
-    ],
-  },
-  {
-    id: 'tfl-strand',
-    label: 'Strand',
-    kind: 'live',
-    group: 'fast',
-    url: '/api/jamcam/00001.06590',
-    aspect: 352 / 288,
-    poles: [
-      { id: 'P1', x: 0.26, y: 0.64 },
-      { id: 'P2', x: 0.54, y: 0.48 },
-      { id: 'P3', x: 0.8, y: 0.64 },
-    ],
-  },
-  {
-    id: 'tfl-oxford',
-    label: 'Oxford St',
-    kind: 'live',
-    group: 'fast',
-    url: '/api/jamcam/00001.08858',
-    aspect: 352 / 288,
-    poles: [
-      { id: 'P1', x: 0.25, y: 0.6 },
-      { id: 'P2', x: 0.52, y: 0.5 },
-      { id: 'P3', x: 0.78, y: 0.66 },
-    ],
-  },
-  {
-    id: 'tfl-piccadilly',
-    label: 'Piccadilly',
-    kind: 'live',
-    group: 'fast',
-    url: '/api/jamcam/00001.07450',
-    aspect: 352 / 288,
-    poles: [
-      { id: 'P1', x: 0.24, y: 0.62 },
-      { id: 'P2', x: 0.54, y: 0.48 },
-      { id: 'P3', x: 0.78, y: 0.62 },
-    ],
-  },
-  {
-    id: 'seattle-23-union',
-    label: '23rd & Union',
-    kind: 'live',
-    group: 'hls',
-    url: 'https://61e0c5d388c2e.streamlock.net/live/23_Union.stream/playlist.m3u8',
-    aspect: 16 / 9,
-    poles: [
-      { id: 'P1', x: 0.135, y: 0.545 },
-      { id: 'P2', x: 0.578, y: 0.33 },
-      { id: 'P3', x: 0.822, y: 0.47 },
-      { id: 'P4', x: 0.933, y: 0.482 },
-    ],
-  },
-  {
-    id: 'seattle-ballard',
-    label: 'Ballard',
-    kind: 'live',
-    group: 'hls',
-    url: 'https://61e0c5d388c2e.streamlock.net/live/24_NW_Market_EW.stream/playlist.m3u8',
-    aspect: 16 / 9,
-    poles: [
-      { id: 'P1', x: 0.025, y: 0.628 },
-      { id: 'P2', x: 0.246, y: 0.506 },
-      { id: 'P3', x: 0.782, y: 0.488 },
-      { id: 'P4', x: 0.728, y: 0.388 },
-    ],
-  },
-  {
-    id: 'seattle-fremont',
-    label: 'Fremont',
-    kind: 'live',
-    group: 'hls',
-    url: 'https://61e0c5d388c2e.streamlock.net/live/Fremont_N_34_EW.stream/playlist.m3u8',
-    aspect: 16 / 9,
-    poles: [
-      { id: 'P1', x: 0.172, y: 0.648 },
-      { id: 'P2', x: 0.492, y: 0.415 },
-      { id: 'P3', x: 0.648, y: 0.425 },
-      { id: 'P4', x: 0.915, y: 0.688 },
-    ],
-  },
-  {
-    id: 'seattle-west',
-    label: 'West Seattle',
-    kind: 'live',
-    group: 'hls',
-    url: 'https://61e0c5d388c2e.streamlock.net/live/California_SW_Alaska_NS.stream/playlist.m3u8',
-    aspect: 16 / 9,
-    poles: [
-      { id: 'P1', x: 0.18, y: 0.708 },
-      { id: 'P2', x: 0.292, y: 0.505 },
-      { id: 'P3', x: 0.718, y: 0.485 },
-      { id: 'P4', x: 0.816, y: 0.622 },
-    ],
-  },
-];
-
 const DEFAULT_R2_LABELS_URL =
   'https://pub-faa3f6c010734cf69fdf999760c3566f.r2.dev/labels_coco.json';
 const DEFAULT_CUSTOM_MODEL_SIZE_BYTES = 115506412;
-const UI_COMMIT_INTERVAL_MS = 66; // ~15 fps React sync keeps UI & video silky smooth
+const UI_COMMIT_INTERVAL_MS = 50; // ~20 fps smooth pole dimming & instant box updates
 const INFERENCE_TIMEOUT_MS = 10000;
 
 const MOVE_THRESHOLD = 0.012;
 const BASE_FLOOR_DIM = 0.08;
-const MIN_VIDEO_HITS = 3;
+const MIN_VIDEO_HITS = 1;
+const POLE_LOOKAHEAD_SEC = 0.45;
 const DEFAULT_POLE_RADIUS = 0.18;
 
 function buildPoles(presets: PolePreset[]): PlacedPole[] {
@@ -227,7 +128,6 @@ export const LiveModelTester: React.FC = () => {
   const runnerRef = useRef<BrowserRfDetrRunner | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const hlsRef = useRef<Hls | null>(null);
   const rafRef = useRef<number>(0);
   const inferTimerRef = useRef<number | null>(null);
   const busyRef = useRef(false);
@@ -251,10 +151,9 @@ export const LiveModelTester: React.FC = () => {
   const [mediaKind, setMediaKind] = useState<'none' | 'image' | 'video' | 'webcam'>('none');
   const [mediaUrl, setMediaUrl] = useState<string>('');
   const [activeSceneId, setActiveSceneId] = useState<string | null>(null);
-  const [showLiveMenu, setShowLiveMenu] = useState(false);
   const [frameAspect, setFrameAspect] = useState<number>(16 / 9);
   const [playing, setPlaying] = useState(true);
-  const [conf, setConf] = useState(0.55);
+  const [conf, setConf] = useState(0.4);
   const [parkedTimeout, setParkedTimeout] = useState(6);
   const [poleRadius, setPoleRadius] = useState(DEFAULT_POLE_RADIUS);
   const [placePoleMode, setPlacePoleMode] = useState(false);
@@ -263,6 +162,9 @@ export const LiveModelTester: React.FC = () => {
   const [uiPoles, setUiPoles] = useState<PlacedPole[]>(() => buildPoles(DEFAULT_POLES));
   const [latencyMs, setLatencyMs] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [archiveClips, setArchiveClips] = useState<CctvClip[]>([]);
+  const [archiveIndex, setArchiveIndex] = useState<number>(0);
+  const [archiveLoading, setArchiveLoading] = useState<boolean>(false);
 
   const confRef = useRef(conf);
   confRef.current = conf;
@@ -306,7 +208,7 @@ export const LiveModelTester: React.FC = () => {
       const fy = det.y2;
 
       let best: TrackedObj | null = null;
-      let bestDist = 0.14;
+      let bestDist = 0.24;
       for (const tr of tracks) {
         if (matched.has(tr.id) || tr.label !== det.label) continue;
         const d = Math.hypot(fx - tr.x, fy - tr.y);
@@ -337,8 +239,8 @@ export const LiveModelTester: React.FC = () => {
         const ageDt = Math.max(0.05, now - best.lastSeenSec);
         const instVx = (fx - best.x) / ageDt;
         const instVy = (fy - best.y) / ageDt;
-        best.vx = best.vx * 0.55 + instVx * 0.45;
-        best.vy = best.vy * 0.55 + instVy * 0.45;
+        best.vx = best.vx * 0.4 + instVx * 0.6;
+        best.vy = best.vy * 0.4 + instVy * 0.6;
         best.speed = Math.hypot(best.vx, best.vy);
         best.x = fx;
         best.y = fy;
@@ -364,7 +266,7 @@ export const LiveModelTester: React.FC = () => {
     const aspect = frameAspectRef.current;
 
     if (!isStaticImage) {
-      tracksRef.current = tracksRef.current.filter((t) => now - t.lastSeenSec <= 1.5);
+      tracksRef.current = tracksRef.current.filter((t) => now - t.lastSeenSec <= 0.85);
     }
     const confirmed = tracksRef.current.filter((t) => isStaticImage || t.hits >= MIN_VIDEO_HITS);
     let anyChanging = false;
@@ -374,11 +276,17 @@ export const LiveModelTester: React.FC = () => {
       let reason = 'Off — empty';
 
       for (const tr of confirmed) {
-        // Measure distance in true frame width units so visual circles match hit detection identically
+        // Match either current footpoint or short look-ahead position so poles brighten ahead of moving cars
         const dx = tr.x - pole.x;
         const dy = (tr.y - pole.y) / aspect;
-        const dist = Math.hypot(dx, dy);
-        if (dist > radius) continue;
+        const distNow = Math.hypot(dx, dy);
+        const predX = Math.max(0, Math.min(1, tr.x + tr.vx * POLE_LOOKAHEAD_SEC));
+        const predY = Math.max(0, Math.min(1, tr.y + tr.vy * POLE_LOOKAHEAD_SEC));
+        const distAhead =
+          !isStaticImage && tr.speed >= MOVE_THRESHOLD
+            ? Math.hypot(predX - pole.x, (predY - pole.y) / aspect)
+            : distNow;
+        if (Math.min(distNow, distAhead) > radius) continue;
 
         if (tr.label === 'person') {
           if (0.78 >= target) {
@@ -417,8 +325,8 @@ export const LiveModelTester: React.FC = () => {
         anyChanging = true;
       }
 
-      const maxUp = 1.6 * dt;
-      const maxDown = 0.55 * dt;
+      const maxUp = 5.0 * dt;
+      const maxDown = 0.7 * dt;
       const diff = target - pole.dim;
       const dim = diff > 0 ? pole.dim + Math.min(diff, maxUp) : pole.dim + Math.max(diff, -maxDown);
       if (Math.abs(diff) > 0.004 || reason !== pole.reason) {
@@ -646,13 +554,13 @@ export const LiveModelTester: React.FC = () => {
         vid.videoHeight <= 0 ||
         busyRef.current
       ) {
-        scheduleNext(120);
+        scheduleNext(60);
         return;
       }
 
       // Skip re-running inference on the exact same decoded video frame
       if (mediaKind === 'video' && vid.currentTime === lastVideoTimeRef.current) {
-        scheduleNext(80);
+        scheduleNext(25);
         return;
       }
       lastVideoTimeRef.current = vid.currentTime;
@@ -678,6 +586,7 @@ export const LiveModelTester: React.FC = () => {
         lastBoxesRef.current = res.boxes;
         latencyRef.current = res.latencyMs;
         updateTracks(res.boxes, false);
+        stepPoles(0.016, false, true);
       } catch {
         if (timeoutId !== undefined) window.clearTimeout(timeoutId);
         consecutiveErrors += 1;
@@ -689,15 +598,15 @@ export const LiveModelTester: React.FC = () => {
       }
 
       const elapsedMs = performance.now() - startedAt;
-      // Inference runs off-thread in the Web Worker, so only a light pacing gap is needed
+      // Inference already runs in a Web Worker, so yield only briefly between frames for maximum reaction speed
       const yieldMs =
         consecutiveErrors > 0
-          ? Math.min(2000, 400 * consecutiveErrors)
-          : Math.max(40, Math.min(140, Math.round(elapsedMs * 0.15)));
+          ? Math.min(1500, 300 * consecutiveErrors)
+          : Math.max(12, Math.min(35, Math.round(elapsedMs * 0.08)));
       scheduleNext(yieldMs);
     };
 
-    scheduleNext(150);
+    scheduleNext(16);
 
     return () => {
       active = false;
@@ -724,120 +633,6 @@ export const LiveModelTester: React.FC = () => {
       }
     };
   }, [mediaKind]);
-
-  // Attach HLS.js for live .m3u8 camera feeds and refresh before the ~190s edge session limit
-  useEffect(() => {
-    const vid = videoRef.current;
-    const isHls = mediaKind === 'video' && /\.m3u8(\?|$)/i.test(mediaUrl);
-
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
-
-    if (!isHls || !vid) return;
-
-    let cancelled = false;
-    let lastObservedTime = -1;
-    let stuckChecks = 0;
-
-    const attach = () => {
-      if (cancelled || !videoRef.current) return;
-      const el = videoRef.current;
-      stuckChecks = 0;
-      lastObservedTime = -1;
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-
-      if (Hls.isSupported()) {
-        // Seattle SDOT streams use regular ~10s HLS v3 segments (not LL-HLS),
-        // so we need worker demuxing and enough buffer to exceed 2-3 segments.
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-          liveSyncDurationCount: 3,
-          liveMaxLatencyDurationCount: 6,
-          maxBufferLength: 30,
-          maxMaxBufferLength: 60,
-          backBufferLength: 15,
-          fragLoadingMaxRetry: 6,
-          manifestLoadingMaxRetry: 6,
-          levelLoadingMaxRetry: 6,
-          fragLoadingRetryDelay: 1000,
-        });
-        hlsRef.current = hls;
-        hls.on(Hls.Events.ERROR, (_ev, data) => {
-          if (data.fatal && !cancelled) {
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-              setErrorMsg('Reconnecting to live stream…');
-              hls.startLoad();
-            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-              hls.recoverMediaError();
-            } else {
-              setErrorMsg('Live camera stream stopped. Pick another view or retry.');
-              hls.destroy();
-              hlsRef.current = null;
-            }
-          }
-        });
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (!cancelled) {
-            setErrorMsg('');
-            if (playingRef.current) {
-              void el.play().catch(() => {});
-            }
-          }
-        });
-        hls.loadSource(mediaUrl);
-        hls.attachMedia(el);
-      } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
-        el.src = mediaUrl;
-        if (playingRef.current) {
-          void el.play().catch(() => {});
-        }
-      } else {
-        setErrorMsg('This browser does not support live HLS video playback.');
-      }
-    };
-
-    attach();
-
-    // Watchdog: resume or re-attach if the live stream silently stalls
-    const watchdog = window.setInterval(() => {
-      if (cancelled || !videoRef.current || !playingRef.current) return;
-      const el = videoRef.current;
-      if (el.paused) {
-        void el.play().catch(() => {});
-      }
-      if (el.currentTime > 0 && el.currentTime === lastObservedTime) {
-        stuckChecks += 1;
-        if (stuckChecks === 2) {
-          hlsRef.current?.startLoad();
-          void el.play().catch(() => {});
-        } else if (stuckChecks >= 3) {
-          attach();
-        }
-      } else {
-        lastObservedTime = el.currentTime;
-        stuckChecks = 0;
-      }
-    }, 4000);
-
-    // Smoothly refresh session every 160s (Seattle SDOT caps single connections around ~190s)
-    const timer = window.setInterval(attach, 160_000);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(watchdog);
-      window.clearInterval(timer);
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-    };
-  }, [mediaUrl, mediaKind]);
 
   const stopWebcam = () => {
     if (streamRef.current) {
@@ -875,7 +670,6 @@ export const LiveModelTester: React.FC = () => {
     e.target.value = '';
     if (!file) return;
     stopWebcam();
-    setShowLiveMenu(false);
     setErrorMsg('');
     setActiveSceneId(null);
     tracksRef.current = [];
@@ -913,21 +707,69 @@ export const LiveModelTester: React.FC = () => {
       URL.revokeObjectURL(mediaUrlRef.current);
       mediaUrlRef.current = null;
     }
-    if (scene.kind === 'live') {
-      setShowLiveMenu(true);
+    if (scene.kind === 'video') {
       setMediaUrl(scene.url);
       setMediaKind('video');
       setPlaying(true);
     } else {
-      setShowLiveMenu(false);
       setMediaUrl(scene.url);
       setMediaKind('image');
     }
   };
 
+  const openArchiveClip = (clips: CctvClip[], index: number) => {
+    const safeIdx = ((index % clips.length) + clips.length) % clips.length;
+    const clip = clips[safeIdx];
+    if (!clip) return;
+    setArchiveIndex(safeIdx);
+    lastVideoTimeRef.current = -1;
+    setErrorMsg('');
+    setMediaUrl(clip.url);
+    setMediaKind('video');
+    setPlaying(true);
+  };
+
+  const handleOpenRecordedArchive = async (startIndex = 0) => {
+    stopWebcam();
+    setErrorMsg('');
+    tracksRef.current = [];
+    lastBoxesRef.current = [];
+    lastVideoTimeRef.current = -1;
+    imageSettledRef.current = false;
+    latencyRef.current = 0;
+    setLatencyMs(0);
+    setUiTracks([]);
+    setActiveSceneId('cctv-archive');
+    setFrameAspect(16 / 9);
+    applyPoles(ARCHIVE_DEFAULT_POLES);
+    if (mediaUrlRef.current) {
+      URL.revokeObjectURL(mediaUrlRef.current);
+      mediaUrlRef.current = null;
+    }
+
+    if (archiveClips.length > 0) {
+      openArchiveClip(archiveClips, startIndex);
+      return;
+    }
+
+    setArchiveLoading(true);
+    try {
+      const res = await fetch('/api/cctv-archive');
+      if (!res.ok) throw new Error('Could not load CCTV archive list.');
+      const data = (await res.json()) as { clips?: CctvClip[] };
+      const clips = data.clips ?? [];
+      if (clips.length === 0) throw new Error('No recorded CCTV clips found.');
+      setArchiveClips(clips);
+      openArchiveClip(clips, startIndex);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not load recorded CCTV archive.');
+    } finally {
+      setArchiveLoading(false);
+    }
+  };
+
   const handleStartWebcam = async () => {
     setErrorMsg('');
-    setShowLiveMenu(false);
     setActiveSceneId(null);
     tracksRef.current = [];
     lastBoxesRef.current = [];
@@ -1030,8 +872,6 @@ export const LiveModelTester: React.FC = () => {
   const mapH = Math.max(40, Math.min(100, Math.round((100 / frameAspect) * 10) / 10));
   const mapRadius = poleRadius * mapW;
 
-  const activeLiveCam = LIVE_CAMERAS.some((c) => c.id === activeSceneId);
-
   return (
     <div className="mt-10 overflow-hidden rounded-xl border border-white/10 bg-[#0d121a]">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/8 bg-[#111722] px-5 py-3.5">
@@ -1051,15 +891,16 @@ export const LiveModelTester: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setShowLiveMenu((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              showLiveMenu || activeLiveCam
-                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+            onClick={() => void handleOpenRecordedArchive(0)}
+            disabled={archiveLoading}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 ${
+              activeSceneId === 'cctv-archive'
+                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
                 : 'bg-white/5 border-white/12 text-slate-200 hover:bg-white/10'
             }`}
           >
-            <Radio className="h-3.5 w-3.5 text-sky-400" />
-            <span>Live Street Cam</span>
+            <Clock className="h-3.5 w-3.5 text-amber-400" />
+            <span>{archiveLoading ? 'Loading CCTV…' : 'Recorded CCTV (2h+)'}</span>
           </button>
 
           <button
@@ -1137,49 +978,6 @@ export const LiveModelTester: React.FC = () => {
         </div>
       </div>
 
-      {showLiveMenu && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-white/8 bg-[#0b1017] px-5 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-slate-400 mr-1">Instant live cams:</span>
-            {LIVE_CAMERAS.filter((c) => c.group === 'fast').map((cam) => {
-              const active = activeSceneId === cam.id;
-              return (
-                <button
-                  key={cam.id}
-                  onClick={() => handleSelectScene(cam)}
-                  className={`rounded-md border px-2.5 py-1 transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-medium'
-                      : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  {cam.label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-slate-500 mr-1">HD HLS:</span>
-            {LIVE_CAMERAS.filter((c) => c.group === 'hls').map((cam) => {
-              const active = activeSceneId === cam.id;
-              return (
-                <button
-                  key={cam.id}
-                  onClick={() => handleSelectScene(cam)}
-                  className={`rounded-md border px-2.5 py-1 transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-medium'
-                      : 'bg-white/5 border-white/10 text-slate-400 hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  {cam.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {downloadProgress && (
         <div className="border-b border-white/8 bg-[#0b1017] px-5 py-2.5">
           <div className="flex items-center justify-between text-[11px] font-mono text-slate-300 mb-1">
@@ -1198,20 +996,21 @@ export const LiveModelTester: React.FC = () => {
             <div className="px-6 py-14 text-center max-w-md">
               <p className="text-lg font-semibold text-white">Try LumenPath live</p>
               <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                Test on a live HD street camera, pick a night sample scene, choose a photo or video, or use your webcam.
+                Stream 2+ hours of continuous real recorded traffic CCTV (06:00–08:14), upload your own footage, or test with your webcam and night sample images.
               </p>
 
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                 <button
-                  onClick={() => handleSelectScene(LIVE_CAMERAS[0])}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#080b10] hover:bg-amber-400 cursor-pointer"
+                  onClick={() => void handleOpenRecordedArchive(0)}
+                  disabled={archiveLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#080b10] hover:bg-amber-400 cursor-pointer disabled:opacity-60"
                 >
-                  <Radio className="h-3.5 w-3.5" />
-                  <span>Open Live Street Cam</span>
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>{archiveLoading ? 'Loading CCTV…' : 'Open Recorded CCTV (2h+)'}</span>
                 </button>
                 <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
-                  <span>Choose Photo / Video</span>
+                  <span>Upload</span>
                   <input type="file" accept="image/*,video/*" onChange={handleUploadMedia} className="hidden" />
                 </label>
               </div>
@@ -1229,7 +1028,7 @@ export const LiveModelTester: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="relative w-full flex items-center justify-center overflow-hidden">
+            <div className="relative w-full flex flex-col items-center justify-center overflow-hidden">
               <div
                 onClick={handleMediaClick}
                 className={`relative inline-block max-w-full max-h-[520px] ${placePoleMode ? 'cursor-crosshair' : ''}`}
@@ -1252,12 +1051,18 @@ export const LiveModelTester: React.FC = () => {
                 ) : (
                   <video
                     ref={videoRef}
-                    src={mediaKind === 'video' && !/\.m3u8(\?|$)/i.test(mediaUrl) ? mediaUrl : undefined}
+                    src={mediaKind === 'video' ? mediaUrl : undefined}
                     crossOrigin={mediaKind === 'video' && mediaUrl && !mediaUrl.startsWith('blob:') ? 'anonymous' : undefined}
-                    loop={mediaKind === 'video' && !/\.m3u8(\?|$)/i.test(mediaUrl)}
+                    loop={mediaKind === 'video' && activeSceneId !== 'cctv-archive'}
+                    preload="auto"
                     muted
                     playsInline
                     autoPlay
+                    onEnded={() => {
+                      if (activeSceneId === 'cctv-archive' && archiveClips.length > 0) {
+                        openArchiveClip(archiveClips, archiveIndex + 1);
+                      }
+                    }}
                     onLoadedMetadata={(e) => {
                       const v = e.currentTarget;
                       if (v.videoWidth > 0 && v.videoHeight > 0) {
@@ -1266,8 +1071,8 @@ export const LiveModelTester: React.FC = () => {
                       setErrorMsg('');
                     }}
                     onError={() => {
-                      if (activeLiveCam) {
-                        setErrorMsg('Could not load this live camera feed right now. Try another view.');
+                      if (activeSceneId === 'cctv-archive') {
+                        setErrorMsg('Could not load this CCTV clip right now. Try jumping to another minute.');
                       } else if (mediaKind === 'video') {
                         setErrorMsg('Could not play this video in your browser.');
                       }
@@ -1290,7 +1095,7 @@ export const LiveModelTester: React.FC = () => {
                       }}
                     >
                       <div
-                        className="h-full w-full rounded-full transition-opacity duration-200"
+                        className="h-full w-full rounded-full"
                         style={{
                           background: `radial-gradient(circle, rgba(251,191,36,${(p.dim * 0.45).toFixed(2)}) 0%, rgba(251,191,36,0) 70%)`,
                           border: p.dim > 0.2 ? '1px solid rgba(251,191,36,0.38)' : '1px dashed rgba(148,163,184,0.28)',
@@ -1343,6 +1148,51 @@ export const LiveModelTester: React.FC = () => {
                 <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 bg-[#080b10]/90 border border-amber-400/50 px-3 py-1 rounded text-xs text-amber-200">
                   Click anywhere on the street to drop a lamp pole
                 </div>
+              )}
+
+              {activeSceneId === 'cctv-archive' && archiveClips.length > 0 && (
+                <>
+                  <video
+                    key={archiveClips[(archiveIndex + 1) % archiveClips.length]?.url}
+                    src={archiveClips[(archiveIndex + 1) % archiveClips.length]?.url}
+                    crossOrigin="anonymous"
+                    preload="auto"
+                    muted
+                    playsInline
+                    className="hidden"
+                  />
+                  <div className="w-full flex items-center gap-2 border-t border-white/8 bg-[#0b1017] px-4 py-2 text-xs">
+                    <button
+                      onClick={() => openArchiveClip(archiveClips, archiveIndex - 1)}
+                      className="p-1 rounded border border-white/10 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                      aria-label="Previous minute"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="font-mono tabular-nums text-amber-300 whitespace-nowrap">
+                      {archiveClips[archiveIndex]?.label ?? '06:00'}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={archiveClips.length - 1}
+                      value={archiveIndex}
+                      onChange={(e) => openArchiveClip(archiveClips, Number(e.target.value))}
+                      className="flex-1 accent-amber-500 cursor-pointer"
+                      aria-label="Jump to minute in recorded CCTV archive"
+                    />
+                    <span className="font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                      {archiveClips[archiveClips.length - 1]?.label ?? '08:14'}
+                    </span>
+                    <button
+                      onClick={() => openArchiveClip(archiveClips, archiveIndex + 1)}
+                      className="p-1 rounded border border-white/10 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                      aria-label="Next minute"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           )}
