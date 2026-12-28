@@ -3,7 +3,12 @@ import Hls from 'hls.js';
 import { Camera, MapPin, Pause, Play, Radio, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { CLASS_DISPLAY } from '../data/lighting';
 import { clearCachedModel, loadCachedModel, saveCachedModel } from '../utils/modelCache';
-import { BrowserDetection, BrowserRfDetrRunner, downloadModelWithProgress } from '../utils/onnxRunner';
+import {
+  BUILTIN_MODELS,
+  BrowserDetection,
+  BrowserRfDetrRunner,
+  downloadModelWithProgress,
+} from '../utils/onnxRunner';
 
 interface PolePreset {
   id: string;
@@ -140,11 +145,12 @@ const LIVE_CAMERAS: ScenePreset[] = [
   },
 ];
 
-const DEFAULT_R2_MODEL_URL =
-  'https://pub-faa3f6c010734cf69fdf999760c3566f.r2.dev/rfdetr-coco.onnx';
+const DEFAULT_BUILTIN_MODEL = BUILTIN_MODELS[0];
 const DEFAULT_R2_LABELS_URL =
   'https://pub-faa3f6c010734cf69fdf999760c3566f.r2.dev/labels_coco.json';
-const DEFAULT_R2_SIZE_BYTES = 115506412;
+const DEFAULT_CUSTOM_MODEL_SIZE_BYTES = 115506412;
+const UI_COMMIT_INTERVAL_MS = 66; // ~15 fps React sync keeps UI & video silky smooth
+const INFERENCE_TIMEOUT_MS = 10000;
 
 const MOVE_THRESHOLD = 0.012;
 const BASE_FLOOR_DIM = 0.08;
@@ -167,6 +173,7 @@ export const LiveModelTester: React.FC = () => {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const rafRef = useRef<number>(0);
+  const inferTimerRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const mediaUrlRef = useRef<string | null>(null);
@@ -176,7 +183,11 @@ export const LiveModelTester: React.FC = () => {
   const activePresetPolesRef = useRef<PolePreset[]>(DEFAULT_POLES);
   const clockRef = useRef(0);
   const lastFrameTimeRef = useRef(performance.now());
+  const lastUiCommitRef = useRef(0);
+  const lastVideoTimeRef = useRef(-1);
+  const latencyRef = useRef(0);
   const lastBoxesRef = useRef<BrowserDetection[]>([]);
+  const imageSettledRef = useRef(false);
 
   const [modelStatus, setModelStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [downloadProgress, setDownloadProgress] = useState<{ loadedMb: number; totalMb: number } | null>(null);
@@ -204,6 +215,8 @@ export const LiveModelTester: React.FC = () => {
   poleRadiusRef.current = poleRadius;
   const frameAspectRef = useRef(frameAspect);
   frameAspectRef.current = frameAspect;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
 
   const updateTracks = (detections: BrowserDetection[], isStaticImage = false) => {
     const now = clockRef.current;
@@ -287,7 +300,7 @@ export const LiveModelTester: React.FC = () => {
     }
   };
 
-  const stepPoles = (dt: number, isStaticImage = false) => {
+  const stepPoles = (dt: number, isStaticImage = false, forceCommit = false): boolean => {
     clockRef.current += dt;
     const now = clockRef.current;
     const radius = poleRadiusRef.current;
@@ -297,6 +310,7 @@ export const LiveModelTester: React.FC = () => {
       tracksRef.current = tracksRef.current.filter((t) => now - t.lastSeenSec <= 1.5);
     }
     const confirmed = tracksRef.current.filter((t) => isStaticImage || t.hits >= MIN_VIDEO_HITS);
+    let anyChanging = false;
 
     const nextPoles = polesRef.current.map((pole) => {
       let target = 0;
@@ -343,12 +357,16 @@ export const LiveModelTester: React.FC = () => {
       if (target === 0 && now - pole.lastActiveSec < 2.0) {
         target = 0.35 * (1 - (now - pole.lastActiveSec) / 2.0);
         reason = 'Fading down';
+        anyChanging = true;
       }
 
       const maxUp = 1.6 * dt;
       const maxDown = 0.55 * dt;
       const diff = target - pole.dim;
       const dim = diff > 0 ? pole.dim + Math.min(diff, maxUp) : pole.dim + Math.max(diff, -maxDown);
+      if (Math.abs(diff) > 0.004 || reason !== pole.reason) {
+        anyChanging = true;
+      }
 
       return {
         ...pole,
@@ -359,8 +377,18 @@ export const LiveModelTester: React.FC = () => {
     });
 
     polesRef.current = nextPoles;
-    setUiTracks(confirmed.map((t) => ({ ...t })));
-    setUiPoles(nextPoles);
+
+    const nowMs = performance.now();
+    if (forceCommit || nowMs - lastUiCommitRef.current >= UI_COMMIT_INTERVAL_MS) {
+      lastUiCommitRef.current = nowMs;
+      setUiTracks(confirmed.map((t) => ({ ...t })));
+      setUiPoles(nextPoles);
+      if (!isStaticImage && latencyRef.current > 0) {
+        setLatencyMs(latencyRef.current);
+      }
+    }
+
+    return anyChanging;
   };
 
   useEffect(() => {
@@ -369,33 +397,50 @@ export const LiveModelTester: React.FC = () => {
     let cancelled = false;
 
     const loadDefaultModel = async () => {
-      const modelUrl = (
-        (import.meta.env.VITE_DEFAULT_MODEL_URL as string | undefined) || DEFAULT_R2_MODEL_URL
-      ).trim();
-      const labelsUrl = (
-        (import.meta.env.VITE_DEFAULT_LABELS_URL as string | undefined) || DEFAULT_R2_LABELS_URL
-      ).trim();
-      const expectedName = modelUrl.split('/').pop()?.split('?')[0] || 'rfdetr-coco.onnx';
+      const customModelUrl = (import.meta.env.VITE_DEFAULT_MODEL_URL as string | undefined)?.trim();
+      const customLabelsUrl = (import.meta.env.VITE_DEFAULT_LABELS_URL as string | undefined)?.trim();
 
-      try {
-        const lRes = await fetch(labelsUrl);
-        if (lRes.ok) {
-          const lJson = (await lRes.json()) as Record<string, string>;
-          runner.setLabels(lJson);
+      const useCustom = Boolean(customModelUrl);
+      const modelUrl = useCustom ? customModelUrl! : DEFAULT_BUILTIN_MODEL.url;
+      const labelsUrl = useCustom ? customLabelsUrl || DEFAULT_R2_LABELS_URL : '';
+      const expectedName = useCustom
+        ? modelUrl.split('/').pop()?.split('?')[0] || 'rfdetr-coco.onnx'
+        : DEFAULT_BUILTIN_MODEL.filename;
+      const approxBytes = useCustom
+        ? DEFAULT_CUSTOM_MODEL_SIZE_BYTES
+        : Math.round(DEFAULT_BUILTIN_MODEL.approxMb * 1048576);
+      const normalize = useCustom ? true : DEFAULT_BUILTIN_MODEL.normalize;
+      const defaultInputSize = useCustom ? 384 : DEFAULT_BUILTIN_MODEL.inputSize;
+      // WASM is consistently fastest & avoids WebGPU shader stalls/hangs in browser iframes
+      const preferWasm = true;
+
+      if (labelsUrl) {
+        try {
+          const lRes = await fetch(labelsUrl);
+          if (lRes.ok) {
+            const lJson = (await lRes.json()) as Record<string, string>;
+            runner.setLabels(lJson);
+          }
+        } catch {
+          // Built-in COCO mapping already matches default labels
         }
-      } catch {
-        // Built-in COCO mapping already matches default labels
       }
 
       const cached = await loadCachedModel();
       if (cancelled) return;
 
-      if (cached && cached.source === 'url' && cached.name === expectedName) {
+      const cacheMatches =
+        cached &&
+        (useCustom
+          ? cached.source === 'url' && cached.name === expectedName
+          : cached.source === 'builtin' && cached.modelId === DEFAULT_BUILTIN_MODEL.id);
+
+      if (cacheMatches && cached) {
         try {
           await runner.load(cached.buffer, cached.name, {
-            normalize: true,
-            defaultInputSize: cached.defaultInputSize || 384,
-            preferWasm: false,
+            normalize,
+            defaultInputSize: cached.defaultInputSize || defaultInputSize,
+            preferWasm,
           });
           if (cancelled) return;
           setModelStatus('ready');
@@ -407,29 +452,31 @@ export const LiveModelTester: React.FC = () => {
 
       try {
         setModelStatus('loading');
-        const buf = await downloadModelWithProgress(modelUrl, DEFAULT_R2_SIZE_BYTES, (loaded, total) => {
+        const buf = await downloadModelWithProgress(modelUrl, approxBytes, (loaded, total) => {
           if (!cancelled) {
             setDownloadProgress({ loadedMb: loaded / 1048576, totalMb: total / 1048576 });
           }
         });
         if (cancelled) return;
         const info = await runner.load(buf, expectedName, {
-          normalize: true,
-          defaultInputSize: 384,
-          preferWasm: false,
+          normalize,
+          defaultInputSize,
+          preferWasm,
         });
         if (cancelled) return;
-        await saveCachedModel({
-          name: expectedName,
-          sizeBytes: buf.byteLength,
-          normalize: true,
-          defaultInputSize: info.inputSize,
-          preferWasm: false,
-          source: 'url',
-          buffer: buf,
-        });
+        // Mark ready immediately before caching in IndexedDB so startup feels instant
         setDownloadProgress(null);
         setModelStatus('ready');
+        void saveCachedModel({
+          name: expectedName,
+          sizeBytes: buf.byteLength,
+          normalize,
+          defaultInputSize: info.inputSize,
+          preferWasm,
+          source: useCustom ? 'url' : 'builtin',
+          modelId: useCustom ? undefined : DEFAULT_BUILTIN_MODEL.id,
+          buffer: buf,
+        });
       } catch (err) {
         if (!cancelled) {
           setDownloadProgress(null);
@@ -448,43 +495,38 @@ export const LiveModelTester: React.FC = () => {
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafRef.current);
+      if (inferTimerRef.current !== null) {
+        window.clearTimeout(inferTimerRef.current);
+        inferTimerRef.current = null;
+      }
       if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
       if (mediaUrlRef.current) URL.revokeObjectURL(mediaUrlRef.current);
       runner.dispose();
     };
   }, []);
 
+  // Pole smoothing & UI sync loop (never blocked by ML inference)
   useEffect(() => {
     cancelAnimationFrame(rafRef.current);
     if (mediaKind === 'none') return;
 
     let active = true;
     lastFrameTimeRef.current = performance.now();
+    imageSettledRef.current = false;
 
-    const tick = async () => {
+    const tick = () => {
       if (!active) return;
       const nowMs = performance.now();
       const dt = Math.min(0.25, Math.max(0.016, (nowMs - lastFrameTimeRef.current) / 1000));
       lastFrameTimeRef.current = nowMs;
 
       if ((mediaKind === 'video' || mediaKind === 'webcam') && modelStatus === 'ready') {
-        const vid = videoRef.current;
-        if (vid && vid.readyState >= 2 && !vid.paused && !busyRef.current && runnerRef.current) {
-          busyRef.current = true;
-          try {
-            const res = await runnerRef.current.detect(vid, confRef.current);
-            lastBoxesRef.current = res.boxes;
-            updateTracks(res.boxes, false);
-            if (active) setLatencyMs(res.latencyMs);
-          } catch {
-            // ignore transient frame errors
-          } finally {
-            busyRef.current = false;
-          }
-        }
         stepPoles(dt, false);
-      } else if (mediaKind === 'image' && modelStatus === 'ready') {
-        stepPoles(dt, true);
+      } else if (mediaKind === 'image' && modelStatus === 'ready' && !imageSettledRef.current) {
+        const changing = stepPoles(dt, true);
+        if (!changing) {
+          imageSettledRef.current = true;
+        }
       }
 
       rafRef.current = requestAnimationFrame(tick);
@@ -496,6 +538,120 @@ export const LiveModelTester: React.FC = () => {
       cancelAnimationFrame(rafRef.current);
     };
   }, [mediaKind, modelStatus]);
+
+  // Separate self-healing ML inference loop with adaptive yield so video & UI never freeze
+  useEffect(() => {
+    if (inferTimerRef.current !== null) {
+      window.clearTimeout(inferTimerRef.current);
+      inferTimerRef.current = null;
+    }
+    if ((mediaKind !== 'video' && mediaKind !== 'webcam') || modelStatus !== 'ready') {
+      return;
+    }
+
+    let active = true;
+    let consecutiveErrors = 0;
+    lastVideoTimeRef.current = -1;
+
+    const scheduleNext = (delayMs: number) => {
+      if (!active) return;
+      inferTimerRef.current = window.setTimeout(() => {
+        void runInference();
+      }, delayMs);
+    };
+
+    const runInference = async () => {
+      if (!active) return;
+      const vid = videoRef.current;
+      const runner = runnerRef.current;
+
+      if (
+        !vid ||
+        !runner ||
+        vid.readyState < 2 ||
+        vid.paused ||
+        vid.videoWidth <= 0 ||
+        vid.videoHeight <= 0 ||
+        busyRef.current
+      ) {
+        scheduleNext(120);
+        return;
+      }
+
+      // Skip re-running inference on the exact same decoded video frame
+      if (mediaKind === 'video' && vid.currentTime === lastVideoTimeRef.current) {
+        scheduleNext(80);
+        return;
+      }
+      lastVideoTimeRef.current = vid.currentTime;
+
+      busyRef.current = true;
+      const startedAt = performance.now();
+      let timeoutId: number | undefined;
+
+      try {
+        const res = await Promise.race([
+          runner.detect(vid, confRef.current),
+          new Promise<never>((_, reject) => {
+            timeoutId = window.setTimeout(
+              () => reject(new Error('Inference timeout')),
+              INFERENCE_TIMEOUT_MS
+            );
+          }),
+        ]);
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+        if (!active) return;
+
+        consecutiveErrors = 0;
+        lastBoxesRef.current = res.boxes;
+        latencyRef.current = res.latencyMs;
+        updateTracks(res.boxes, false);
+      } catch {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+        consecutiveErrors += 1;
+        if (active && consecutiveErrors >= 3) {
+          setErrorMsg('Detector paused briefly to recover — still running.');
+        }
+      } finally {
+        busyRef.current = false;
+      }
+
+      const elapsedMs = performance.now() - startedAt;
+      // Yield between inferences so video decoding, HLS appends, and React never starve
+      const yieldMs =
+        consecutiveErrors > 0
+          ? Math.min(2000, 400 * consecutiveErrors)
+          : Math.max(90, Math.min(400, Math.round(elapsedMs * 0.55)));
+      scheduleNext(yieldMs);
+    };
+
+    scheduleNext(150);
+
+    return () => {
+      active = false;
+      if (inferTimerRef.current !== null) {
+        window.clearTimeout(inferTimerRef.current);
+        inferTimerRef.current = null;
+      }
+    };
+  }, [mediaKind, modelStatus]);
+
+  // Attach webcam MediaStream reliably after the <video> element mounts
+  useEffect(() => {
+    if (mediaKind !== 'webcam') return;
+    const vid = videoRef.current;
+    const stream = streamRef.current;
+    if (!vid || !stream) return;
+
+    vid.srcObject = stream;
+    void vid.play().catch(() => {});
+
+    return () => {
+      if (vid.srcObject === stream) {
+        vid.srcObject = null;
+      }
+    };
+  }, [mediaKind]);
 
   // Attach HLS.js for live .m3u8 camera feeds and refresh before the ~190s edge session limit
   useEffect(() => {
@@ -510,20 +666,34 @@ export const LiveModelTester: React.FC = () => {
     if (!isHls || !vid) return;
 
     let cancelled = false;
+    let lastObservedTime = -1;
+    let stuckChecks = 0;
 
     const attach = () => {
       if (cancelled || !videoRef.current) return;
       const el = videoRef.current;
+      stuckChecks = 0;
+      lastObservedTime = -1;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
 
       if (Hls.isSupported()) {
+        // Seattle SDOT streams use regular ~10s HLS v3 segments (not LL-HLS),
+        // so we need worker demuxing and enough buffer to exceed 2-3 segments.
         const hls = new Hls({
-          lowLatencyMode: true,
-          liveSyncDurationCount: 2,
-          maxBufferLength: 8,
+          enableWorker: true,
+          lowLatencyMode: false,
+          liveSyncDurationCount: 3,
+          liveMaxLatencyDurationCount: 6,
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          backBufferLength: 15,
+          fragLoadingMaxRetry: 6,
+          manifestLoadingMaxRetry: 6,
+          levelLoadingMaxRetry: 6,
+          fragLoadingRetryDelay: 1000,
         });
         hlsRef.current = hls;
         hls.on(Hls.Events.ERROR, (_ev, data) => {
@@ -543,25 +713,52 @@ export const LiveModelTester: React.FC = () => {
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (!cancelled) {
             setErrorMsg('');
-            void el.play().catch(() => {});
+            if (playingRef.current) {
+              void el.play().catch(() => {});
+            }
           }
         });
         hls.loadSource(mediaUrl);
         hls.attachMedia(el);
       } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
         el.src = mediaUrl;
-        void el.play().catch(() => {});
+        if (playingRef.current) {
+          void el.play().catch(() => {});
+        }
       } else {
         setErrorMsg('This browser does not support live HLS video playback.');
       }
     };
 
     attach();
-    // Smoothly refresh session every 150s (Seattle SDOT caps single connections around ~190s)
-    const timer = window.setInterval(attach, 150_000);
+
+    // Watchdog: resume or re-attach if the live stream silently stalls
+    const watchdog = window.setInterval(() => {
+      if (cancelled || !videoRef.current || !playingRef.current) return;
+      const el = videoRef.current;
+      if (el.paused) {
+        void el.play().catch(() => {});
+      }
+      if (el.currentTime > 0 && el.currentTime === lastObservedTime) {
+        stuckChecks += 1;
+        if (stuckChecks === 2) {
+          hlsRef.current?.startLoad();
+          void el.play().catch(() => {});
+        } else if (stuckChecks >= 3) {
+          attach();
+        }
+      } else {
+        lastObservedTime = el.currentTime;
+        stuckChecks = 0;
+      }
+    }, 4000);
+
+    // Smoothly refresh session every 160s (Seattle SDOT caps single connections around ~190s)
+    const timer = window.setInterval(attach, 160_000);
 
     return () => {
       cancelled = true;
+      window.clearInterval(watchdog);
       window.clearInterval(timer);
       if (hlsRef.current) {
         hlsRef.current.destroy();
@@ -588,9 +785,11 @@ export const LiveModelTester: React.FC = () => {
     if (!runnerRef.current || !imgRef.current || !runnerRef.current.modelName) return;
     const res = await runnerRef.current.detect(imgRef.current, confRef.current);
     lastBoxesRef.current = res.boxes;
+    latencyRef.current = res.latencyMs;
     setLatencyMs(res.latencyMs);
     updateTracks(res.boxes, true);
-    stepPoles(0.05, true);
+    imageSettledRef.current = false;
+    stepPoles(0.05, true, true);
   };
 
   useEffect(() => {
@@ -601,6 +800,7 @@ export const LiveModelTester: React.FC = () => {
 
   const handleUploadMedia = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     stopWebcam();
     setShowLiveMenu(false);
@@ -608,6 +808,8 @@ export const LiveModelTester: React.FC = () => {
     setActiveSceneId(null);
     tracksRef.current = [];
     lastBoxesRef.current = [];
+    lastVideoTimeRef.current = -1;
+    imageSettledRef.current = false;
     setUiTracks([]);
     applyPoles(DEFAULT_POLES);
     if (mediaUrlRef.current) URL.revokeObjectURL(mediaUrlRef.current);
@@ -627,6 +829,10 @@ export const LiveModelTester: React.FC = () => {
     setErrorMsg('');
     tracksRef.current = [];
     lastBoxesRef.current = [];
+    lastVideoTimeRef.current = -1;
+    imageSettledRef.current = false;
+    latencyRef.current = 0;
+    setLatencyMs(0);
     setUiTracks([]);
     setActiveSceneId(scene.id);
     setFrameAspect(scene.aspect);
@@ -653,6 +859,8 @@ export const LiveModelTester: React.FC = () => {
     setActiveSceneId(null);
     tracksRef.current = [];
     lastBoxesRef.current = [];
+    latencyRef.current = 0;
+    setLatencyMs(0);
     setUiTracks([]);
     applyPoles(DEFAULT_POLES);
     if (mediaUrlRef.current) {
@@ -663,14 +871,9 @@ export const LiveModelTester: React.FC = () => {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
       streamRef.current = stream;
       setFrameAspect(16 / 9);
+      lastVideoTimeRef.current = -1;
       setMediaKind('webcam');
       setPlaying(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play();
-        }
-      }, 40);
     } catch {
       setErrorMsg('Camera permission was blocked or no webcam was found.');
     }
@@ -682,11 +885,15 @@ export const LiveModelTester: React.FC = () => {
       URL.revokeObjectURL(mediaUrlRef.current);
       mediaUrlRef.current = null;
     }
+    setErrorMsg('');
     setMediaUrl('');
     setMediaKind('none');
     setActiveSceneId(null);
     tracksRef.current = [];
     lastBoxesRef.current = [];
+    lastVideoTimeRef.current = -1;
+    imageSettledRef.current = false;
+    latencyRef.current = 0;
     setUiTracks([]);
     setLatencyMs(0);
     applyPoles(DEFAULT_POLES);
@@ -951,8 +1158,8 @@ export const LiveModelTester: React.FC = () => {
                   <video
                     ref={videoRef}
                     src={mediaKind === 'video' && !/\.m3u8(\?|$)/i.test(mediaUrl) ? mediaUrl : undefined}
-                    crossOrigin={mediaUrl.startsWith('blob:') ? undefined : 'anonymous'}
-                    loop
+                    crossOrigin={mediaKind === 'video' && mediaUrl && !mediaUrl.startsWith('blob:') ? 'anonymous' : undefined}
+                    loop={mediaKind === 'video' && !/\.m3u8(\?|$)/i.test(mediaUrl)}
                     muted
                     playsInline
                     autoPlay
