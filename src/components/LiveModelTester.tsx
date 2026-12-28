@@ -89,12 +89,66 @@ const SAMPLE_SCENES: ScenePreset[] = [
   },
 ];
 
-// Verified HD (1080p/720p) public Seattle street cameras with direct CORS (*) HLS playback — works on any static host
-const LIVE_CAMERAS: ScenePreset[] = [
+// Fast looping London JamCams (~114 KB native MP4 via /api/jamcam proxy — instant start, zero HLS)
+// Plus optional HD Seattle HLS cameras below.
+const LIVE_CAMERAS: (ScenePreset & { group: 'fast' | 'hls' })[] = [
+  {
+    id: 'tfl-victoria',
+    label: 'Victoria St',
+    kind: 'live',
+    group: 'fast',
+    url: '/api/jamcam/00001.06511',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.24, y: 0.62 },
+      { id: 'P2', x: 0.56, y: 0.52 },
+      { id: 'P3', x: 0.78, y: 0.68 },
+    ],
+  },
+  {
+    id: 'tfl-strand',
+    label: 'Strand',
+    kind: 'live',
+    group: 'fast',
+    url: '/api/jamcam/00001.06590',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.26, y: 0.64 },
+      { id: 'P2', x: 0.54, y: 0.48 },
+      { id: 'P3', x: 0.8, y: 0.64 },
+    ],
+  },
+  {
+    id: 'tfl-oxford',
+    label: 'Oxford St',
+    kind: 'live',
+    group: 'fast',
+    url: '/api/jamcam/00001.08858',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.25, y: 0.6 },
+      { id: 'P2', x: 0.52, y: 0.5 },
+      { id: 'P3', x: 0.78, y: 0.66 },
+    ],
+  },
+  {
+    id: 'tfl-piccadilly',
+    label: 'Piccadilly',
+    kind: 'live',
+    group: 'fast',
+    url: '/api/jamcam/00001.07450',
+    aspect: 352 / 288,
+    poles: [
+      { id: 'P1', x: 0.24, y: 0.62 },
+      { id: 'P2', x: 0.54, y: 0.48 },
+      { id: 'P3', x: 0.78, y: 0.62 },
+    ],
+  },
   {
     id: 'seattle-23-union',
     label: '23rd & Union',
     kind: 'live',
+    group: 'hls',
     url: 'https://61e0c5d388c2e.streamlock.net/live/23_Union.stream/playlist.m3u8',
     aspect: 16 / 9,
     poles: [
@@ -108,6 +162,7 @@ const LIVE_CAMERAS: ScenePreset[] = [
     id: 'seattle-ballard',
     label: 'Ballard',
     kind: 'live',
+    group: 'hls',
     url: 'https://61e0c5d388c2e.streamlock.net/live/24_NW_Market_EW.stream/playlist.m3u8',
     aspect: 16 / 9,
     poles: [
@@ -121,6 +176,7 @@ const LIVE_CAMERAS: ScenePreset[] = [
     id: 'seattle-fremont',
     label: 'Fremont',
     kind: 'live',
+    group: 'hls',
     url: 'https://61e0c5d388c2e.streamlock.net/live/Fremont_N_34_EW.stream/playlist.m3u8',
     aspect: 16 / 9,
     poles: [
@@ -134,6 +190,7 @@ const LIVE_CAMERAS: ScenePreset[] = [
     id: 'seattle-west',
     label: 'West Seattle',
     kind: 'live',
+    group: 'hls',
     url: 'https://61e0c5d388c2e.streamlock.net/live/California_SW_Alaska_NS.stream/playlist.m3u8',
     aspect: 16 / 9,
     poles: [
@@ -145,7 +202,6 @@ const LIVE_CAMERAS: ScenePreset[] = [
   },
 ];
 
-const DEFAULT_BUILTIN_MODEL = BUILTIN_MODELS[0];
 const DEFAULT_R2_LABELS_URL =
   'https://pub-faa3f6c010734cf69fdf999760c3566f.r2.dev/labels_coco.json';
 const DEFAULT_CUSTOM_MODEL_SIZE_BYTES = 115506412;
@@ -190,6 +246,7 @@ export const LiveModelTester: React.FC = () => {
   const imageSettledRef = useRef(false);
 
   const [modelStatus, setModelStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [selectedModelId, setSelectedModelId] = useState<string>(BUILTIN_MODELS[0].id);
   const [downloadProgress, setDownloadProgress] = useState<{ loadedMb: number; totalMb: number } | null>(null);
   const [mediaKind, setMediaKind] = useState<'none' | 'image' | 'video' | 'webcam'>('none');
   const [mediaUrl, setMediaUrl] = useState<string>('');
@@ -392,27 +449,33 @@ export const LiveModelTester: React.FC = () => {
   };
 
   useEffect(() => {
-    const runner = new BrowserRfDetrRunner();
+    const runner = runnerRef.current ?? new BrowserRfDetrRunner();
     runnerRef.current = runner;
     let cancelled = false;
 
-    const loadDefaultModel = async () => {
+    const loadModel = async () => {
       const customModelUrl = (import.meta.env.VITE_DEFAULT_MODEL_URL as string | undefined)?.trim();
       const customLabelsUrl = (import.meta.env.VITE_DEFAULT_LABELS_URL as string | undefined)?.trim();
+      const builtinSpec =
+        BUILTIN_MODELS.find((m) => m.id === selectedModelId) ?? BUILTIN_MODELS[0];
 
-      const useCustom = Boolean(customModelUrl);
-      const modelUrl = useCustom ? customModelUrl! : DEFAULT_BUILTIN_MODEL.url;
+      const useCustom = Boolean(customModelUrl) && selectedModelId === BUILTIN_MODELS[0].id;
+      const modelUrl = useCustom ? customModelUrl! : builtinSpec.url;
       const labelsUrl = useCustom ? customLabelsUrl || DEFAULT_R2_LABELS_URL : '';
       const expectedName = useCustom
         ? modelUrl.split('/').pop()?.split('?')[0] || 'rfdetr-coco.onnx'
-        : DEFAULT_BUILTIN_MODEL.filename;
+        : builtinSpec.filename;
       const approxBytes = useCustom
         ? DEFAULT_CUSTOM_MODEL_SIZE_BYTES
-        : Math.round(DEFAULT_BUILTIN_MODEL.approxMb * 1048576);
-      const normalize = useCustom ? true : DEFAULT_BUILTIN_MODEL.normalize;
-      const defaultInputSize = useCustom ? 384 : DEFAULT_BUILTIN_MODEL.inputSize;
-      // WASM is consistently fastest & avoids WebGPU shader stalls/hangs in browser iframes
+        : Math.round(builtinSpec.approxMb * 1048576);
+      const arch = useCustom ? 'rfdetr' : builtinSpec.arch;
+      const normalize = useCustom ? true : builtinSpec.normalize;
+      const defaultInputSize = useCustom ? 384 : builtinSpec.inputSize;
       const preferWasm = true;
+
+      setErrorMsg('');
+      setModelStatus('loading');
+      setDownloadProgress(null);
 
       if (labelsUrl) {
         try {
@@ -424,6 +487,8 @@ export const LiveModelTester: React.FC = () => {
         } catch {
           // Built-in COCO mapping already matches default labels
         }
+      } else {
+        runner.setLabels(null);
       }
 
       const cached = await loadCachedModel();
@@ -433,11 +498,12 @@ export const LiveModelTester: React.FC = () => {
         cached &&
         (useCustom
           ? cached.source === 'url' && cached.name === expectedName
-          : cached.source === 'builtin' && cached.modelId === DEFAULT_BUILTIN_MODEL.id);
+          : cached.source === 'builtin' && cached.modelId === builtinSpec.id);
 
       if (cacheMatches && cached) {
         try {
           await runner.load(cached.buffer, cached.name, {
+            arch,
             normalize,
             defaultInputSize: cached.defaultInputSize || defaultInputSize,
             preferWasm,
@@ -451,7 +517,6 @@ export const LiveModelTester: React.FC = () => {
       }
 
       try {
-        setModelStatus('loading');
         const buf = await downloadModelWithProgress(modelUrl, approxBytes, (loaded, total) => {
           if (!cancelled) {
             setDownloadProgress({ loadedMb: loaded / 1048576, totalMb: total / 1048576 });
@@ -459,6 +524,7 @@ export const LiveModelTester: React.FC = () => {
         });
         if (cancelled) return;
         const info = await runner.load(buf, expectedName, {
+          arch,
           normalize,
           defaultInputSize,
           preferWasm,
@@ -474,7 +540,7 @@ export const LiveModelTester: React.FC = () => {
           defaultInputSize: info.inputSize,
           preferWasm,
           source: useCustom ? 'url' : 'builtin',
-          modelId: useCustom ? undefined : DEFAULT_BUILTIN_MODEL.id,
+          modelId: useCustom ? undefined : builtinSpec.id,
           buffer: buf,
         });
       } catch (err) {
@@ -490,10 +556,15 @@ export const LiveModelTester: React.FC = () => {
       }
     };
 
-    void loadDefaultModel();
+    void loadModel();
 
     return () => {
       cancelled = true;
+    };
+  }, [selectedModelId]);
+
+  useEffect(() => {
+    return () => {
       cancelAnimationFrame(rafRef.current);
       if (inferTimerRef.current !== null) {
         window.clearTimeout(inferTimerRef.current);
@@ -501,7 +572,8 @@ export const LiveModelTester: React.FC = () => {
       }
       if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
       if (mediaUrlRef.current) URL.revokeObjectURL(mediaUrlRef.current);
-      runner.dispose();
+      runnerRef.current?.dispose();
+      runnerRef.current = null;
     };
   }, []);
 
@@ -617,11 +689,11 @@ export const LiveModelTester: React.FC = () => {
       }
 
       const elapsedMs = performance.now() - startedAt;
-      // Yield between inferences so video decoding, HLS appends, and React never starve
+      // Inference runs off-thread in the Web Worker, so only a light pacing gap is needed
       const yieldMs =
         consecutiveErrors > 0
           ? Math.min(2000, 400 * consecutiveErrors)
-          : Math.max(90, Math.min(400, Math.round(elapsedMs * 0.55)));
+          : Math.max(40, Math.min(140, Math.round(elapsedMs * 0.15)));
       scheduleNext(yieldMs);
     };
 
@@ -868,7 +940,9 @@ export const LiveModelTester: React.FC = () => {
       mediaUrlRef.current = null;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 } },
+      });
       streamRef.current = stream;
       setFrameAspect(16 / 9);
       lastVideoTimeRef.current = -1;
@@ -1064,24 +1138,45 @@ export const LiveModelTester: React.FC = () => {
       </div>
 
       {showLiveMenu && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-white/8 bg-[#0b1017] px-5 py-2.5 text-xs">
-          <span className="text-slate-400 mr-1">Live HD street cams:</span>
-          {LIVE_CAMERAS.map((cam) => {
-            const active = activeSceneId === cam.id;
-            return (
-              <button
-                key={cam.id}
-                onClick={() => handleSelectScene(cam)}
-                className={`rounded-md border px-3 py-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-medium'
-                    : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                {cam.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-white/8 bg-[#0b1017] px-5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-400 mr-1">Instant live cams:</span>
+            {LIVE_CAMERAS.filter((c) => c.group === 'fast').map((cam) => {
+              const active = activeSceneId === cam.id;
+              return (
+                <button
+                  key={cam.id}
+                  onClick={() => handleSelectScene(cam)}
+                  className={`rounded-md border px-2.5 py-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-medium'
+                      : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  {cam.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-500 mr-1">HD HLS:</span>
+            {LIVE_CAMERAS.filter((c) => c.group === 'hls').map((cam) => {
+              const active = activeSceneId === cam.id;
+              return (
+                <button
+                  key={cam.id}
+                  onClick={() => handleSelectScene(cam)}
+                  className={`rounded-md border px-2.5 py-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-medium'
+                      : 'bg-white/5 border-white/10 text-slate-400 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  {cam.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1400,8 +1495,25 @@ export const LiveModelTester: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/8 bg-[#111722] px-5 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-400">
           <span className={modelStatus === 'ready' ? 'text-emerald-300 font-medium' : 'text-slate-300'}>
-            {modelStatus === 'loading' ? 'Loading model…' : modelStatus === 'ready' ? 'Ready' : 'Unavailable'}
+            {modelStatus === 'loading' ? 'Loading model…' : modelStatus === 'ready' ? 'Ready (worker)' : 'Unavailable'}
           </span>
+          <span className="text-white/20" aria-hidden="true">·</span>
+          <div className="inline-flex items-center gap-1">
+            {BUILTIN_MODELS.map((m) => (
+              <button
+                key={m.id}
+                onClick={() => setSelectedModelId(m.id)}
+                className={`px-2 py-0.5 rounded text-[11px] border transition-colors cursor-pointer whitespace-nowrap ${
+                  selectedModelId === m.id
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 font-medium'
+                    : 'border-white/10 text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
+                title={m.note}
+              >
+                {m.shortLabel}
+              </button>
+            ))}
+          </div>
           {errorMsg && (
             <>
               <span className="text-white/20" aria-hidden="true">·</span>
