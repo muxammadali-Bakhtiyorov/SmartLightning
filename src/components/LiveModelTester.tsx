@@ -66,9 +66,91 @@ interface CctvClip {
 }
 
 const ARCHIVE_DEFAULT_POLES: PolePreset[] = [
-  { id: 'P1', x: 0.24, y: 0.68 },
-  { id: 'P2', x: 0.52, y: 0.56 },
-  { id: 'P3', x: 0.78, y: 0.66 },
+  { id: 'P1', x: 0.24, y: 0.72 },
+  { id: 'P2', x: 0.52, y: 0.58 },
+  { id: 'P3', x: 0.78, y: 0.68 },
+  { id: 'P4', x: 0.42, y: 0.84 },
+];
+
+const SCENE_VIDEOS_BASE =
+  'https://huggingface.co/datasets/parsafaramarzi/Small-Crowd-and-Traffic-Video-Footages/resolve/main/';
+
+const SCENE_VIDEOS: (ScenePreset & { tag: string })[] = [
+  {
+    id: 'night-walkers',
+    label: 'Night Walkers',
+    tag: 'Pedestrians',
+    kind: 'video',
+    url: `${SCENE_VIDEOS_BASE}crowd04.mp4`,
+    aspect: 16 / 9,
+    poles: [
+      { id: 'P1', x: 0.2, y: 0.72 },
+      { id: 'P2', x: 0.44, y: 0.78 },
+      { id: 'P3', x: 0.62, y: 0.74 },
+      { id: 'P4', x: 0.82, y: 0.74 },
+      { id: 'P5', x: 0.5, y: 0.62 },
+    ],
+  },
+  {
+    id: 'square-mixed',
+    label: 'Square (Mixed)',
+    tag: 'People + Cars',
+    kind: 'video',
+    url: `${SCENE_VIDEOS_BASE}crowd06.mp4`,
+    aspect: 16 / 9,
+    poles: [
+      { id: 'P1', x: 0.24, y: 0.74 },
+      { id: 'P2', x: 0.52, y: 0.76 },
+      { id: 'P3', x: 0.74, y: 0.74 },
+      { id: 'P4', x: 0.26, y: 0.45 },
+      { id: 'P5', x: 0.6, y: 0.44 },
+    ],
+  },
+  {
+    id: 'street-sidewalk',
+    label: 'Street + Sidewalk',
+    tag: 'Cars + Walkers',
+    kind: 'video',
+    url: `${SCENE_VIDEOS_BASE}cartraffic04.mp4`,
+    aspect: 16 / 9,
+    poles: [
+      { id: 'P1', x: 0.14, y: 0.72 },
+      { id: 'P2', x: 0.34, y: 0.88 },
+      { id: 'P3', x: 0.44, y: 0.64 },
+      { id: 'P4', x: 0.66, y: 0.72 },
+      { id: 'P5', x: 0.82, y: 0.78 },
+    ],
+  },
+  {
+    id: 'plaza-overhead',
+    label: 'Plaza Overhead',
+    tag: 'Pedestrians',
+    kind: 'video',
+    url: `${SCENE_VIDEOS_BASE}crowd05.mp4`,
+    aspect: 16 / 9,
+    poles: [
+      { id: 'P1', x: 0.2, y: 0.36 },
+      { id: 'P2', x: 0.5, y: 0.32 },
+      { id: 'P3', x: 0.8, y: 0.38 },
+      { id: 'P4', x: 0.3, y: 0.72 },
+      { id: 'P5', x: 0.68, y: 0.74 },
+    ],
+  },
+  {
+    id: 'fast-highway',
+    label: 'Fast Highway',
+    tag: 'High-speed Cars',
+    kind: 'video',
+    url: `${SCENE_VIDEOS_BASE}cartraffic03.mp4`,
+    aspect: 16 / 9,
+    poles: [
+      { id: 'P1', x: 0.32, y: 0.36 },
+      { id: 'P2', x: 0.22, y: 0.62 },
+      { id: 'P3', x: 0.58, y: 0.34 },
+      { id: 'P4', x: 0.68, y: 0.58 },
+      { id: 'P5', x: 0.78, y: 0.82 },
+    ],
+  },
 ];
 
 const SAMPLE_SCENES: ScenePreset[] = [
@@ -111,8 +193,78 @@ const INFERENCE_TIMEOUT_MS = 10000;
 const MOVE_THRESHOLD = 0.012;
 const BASE_FLOOR_DIM = 0.08;
 const MIN_VIDEO_HITS = 1;
-const POLE_LOOKAHEAD_SEC = 0.45;
-const DEFAULT_POLE_RADIUS = 0.18;
+const DEFAULT_POLE_RADIUS = 0.1;
+
+function isFastVehicle(label: string): boolean {
+  return label === 'car' || label === 'truck' || label === 'bus' || label === 'motorcycle';
+}
+
+function getLookaheadSec(label: string): number {
+  if (isFastVehicle(label)) return 2.2;
+  if (label === 'bicycle' || label === 'scooter') return 1.3;
+  return 0.55;
+}
+
+function getMaxLeadDist(label: string): number {
+  if (isFastVehicle(label)) return 0.42;
+  if (label === 'bicycle' || label === 'scooter') return 0.24;
+  return 0.1;
+}
+
+// Perspective-scaled elliptical ground footprint (smaller & flatter near the horizon, wider near the bottom)
+function getPoleEllipse(y: number, baseRadius: number, aspect: number): { rx: number; ry: number; depth: number } {
+  const depth = 0.42 + Math.max(0, Math.min(1, y)) * 0.72;
+  const rx = baseRadius * depth;
+  const squash = 0.34 + Math.max(0, Math.min(1, y)) * 0.24;
+  const ry = rx * squash * aspect;
+  return { rx, ry, depth };
+}
+
+// Computes the forward prediction ray [now -> pred] capped to physically sensible screen distances
+function getForwardRay(tr: TrackedObj): { px: number; py: number; leadSec: number } {
+  if (tr.isParked || tr.speed < MOVE_THRESHOLD) {
+    return { px: tr.x, py: tr.y, leadSec: 0 };
+  }
+  const leadSec = getLookaheadSec(tr.label);
+  const maxDist = getMaxLeadDist(tr.label);
+  let dx = tr.vx * leadSec;
+  let dy = tr.vy * leadSec;
+  const len = Math.hypot(dx, dy);
+  if (len > maxDist && len > 1e-5) {
+    const s = maxDist / len;
+    dx *= s;
+    dy *= s;
+  }
+  return {
+    px: Math.max(0, Math.min(1, tr.x + dx)),
+    py: Math.max(0, Math.min(1, tr.y + dy)),
+    leadSec,
+  };
+}
+
+// Closest normalized distance from a ray segment (ax,ay)->(bx,by) to a pole ellipse centered at (cx,cy)
+function segmentToEllipseDist(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number
+): { dist: number; t: number } {
+  const u1 = (ax - cx) / Math.max(1e-4, rx);
+  const v1 = (ay - cy) / Math.max(1e-4, ry);
+  const u2 = (bx - cx) / Math.max(1e-4, rx);
+  const v2 = (by - cy) / Math.max(1e-4, ry);
+  const du = u2 - u1;
+  const dv = v2 - v1;
+  const segLenSq = du * du + dv * dv;
+  const t = segLenSq > 1e-6 ? Math.max(0, Math.min(1, -(u1 * du + v1 * dv) / segLenSq)) : 0;
+  const cu = u1 + t * du;
+  const cv = v1 + t * dv;
+  return { dist: Math.hypot(cu, cv), t };
+}
 
 function buildPoles(presets: PolePreset[]): PlacedPole[] {
   return presets.map((p) => ({
@@ -237,10 +389,12 @@ export const LiveModelTester: React.FC = () => {
         });
       } else {
         const ageDt = Math.max(0.05, now - best.lastSeenSec);
-        const instVx = (fx - best.x) / ageDt;
-        const instVy = (fy - best.y) / ageDt;
-        best.vx = best.vx * 0.4 + instVx * 0.6;
-        best.vy = best.vy * 0.4 + instVy * 0.6;
+        const rawVx = (fx - best.x) / ageDt;
+        const rawVy = (fy - best.y) / ageDt;
+        const instVx = Math.max(-1.8, Math.min(1.8, rawVx));
+        const instVy = Math.max(-1.4, Math.min(1.4, rawVy));
+        best.vx = best.vx * 0.35 + instVx * 0.65;
+        best.vy = best.vy * 0.35 + instVy * 0.65;
         best.speed = Math.hypot(best.vx, best.vy);
         best.x = fx;
         best.y = fy;
@@ -274,24 +428,22 @@ export const LiveModelTester: React.FC = () => {
     const nextPoles = polesRef.current.map((pole) => {
       let target = 0;
       let reason = 'Off — empty';
+      let holdSec = 1.6;
+      const { rx, ry } = getPoleEllipse(pole.y, radius, aspect);
 
       for (const tr of confirmed) {
-        // Match either current footpoint or short look-ahead position so poles brighten ahead of moving cars
-        const dx = tr.x - pole.x;
-        const dy = (tr.y - pole.y) / aspect;
-        const distNow = Math.hypot(dx, dy);
-        const predX = Math.max(0, Math.min(1, tr.x + tr.vx * POLE_LOOKAHEAD_SEC));
-        const predY = Math.max(0, Math.min(1, tr.y + tr.vy * POLE_LOOKAHEAD_SEC));
-        const distAhead =
-          !isStaticImage && tr.speed >= MOVE_THRESHOLD
-            ? Math.hypot(predX - pole.x, (predY - pole.y) / aspect)
-            : distNow;
-        if (Math.min(distNow, distAhead) > radius) continue;
+        const ray = isStaticImage ? { px: tr.x, py: tr.y, leadSec: 0 } : getForwardRay(tr);
+        const hit = segmentToEllipseDist(tr.x, tr.y, ray.px, ray.py, pole.x, pole.y, rx, ry);
+        if (hit.dist > 1.0) continue;
+
+        const isAhead = !isStaticImage && hit.t > 0.16 && tr.speed >= MOVE_THRESHOLD;
+        const etaSec = isAhead ? (hit.t * ray.leadSec).toFixed(1) : null;
 
         if (tr.label === 'person') {
-          if (0.78 >= target) {
-            target = 0.78;
-            reason = `Person #${tr.id} — ON`;
+          if (0.82 >= target) {
+            target = 0.82;
+            holdSec = 2.4;
+            reason = etaSec ? `Person #${tr.id} ahead · ${etaSec}s` : `Person #${tr.id} — ON`;
           }
           pole.lastActiveSec = now;
         } else if (isStaticImage) {
@@ -306,10 +458,12 @@ export const LiveModelTester: React.FC = () => {
             reason = `Parked ${tr.label} — OFF`;
           }
         } else if (tr.speed >= MOVE_THRESHOLD || tr.stationarySec < 2.2) {
-          const dimVal = CLASS_DISPLAY[tr.label] ? CLASS_DISPLAY[tr.label].targetDimPct / 100 : 0.9;
+          const dimVal = CLASS_DISPLAY[tr.label] ? CLASS_DISPLAY[tr.label].targetDimPct / 100 : 0.95;
           if (dimVal > target) {
             target = dimVal;
-            reason = `Moving ${tr.label} #${tr.id}`;
+            holdSec = 1.6;
+            const pretty = CLASS_DISPLAY[tr.label]?.label ?? tr.label;
+            reason = etaSec ? `${pretty} #${tr.id} ahead · ${etaSec}s` : `${pretty} #${tr.id} passing`;
           }
           pole.lastActiveSec = now;
         } else if (reason === 'Off — empty') {
@@ -319,14 +473,14 @@ export const LiveModelTester: React.FC = () => {
         }
       }
 
-      if (target === 0 && now - pole.lastActiveSec < 2.0) {
-        target = 0.35 * (1 - (now - pole.lastActiveSec) / 2.0);
+      if (target === 0 && now - pole.lastActiveSec < holdSec) {
+        target = 0.3 * (1 - (now - pole.lastActiveSec) / holdSec);
         reason = 'Fading down';
         anyChanging = true;
       }
 
-      const maxUp = 5.0 * dt;
-      const maxDown = 0.7 * dt;
+      const maxUp = 9.0 * dt;
+      const maxDown = 0.85 * dt;
       const diff = target - pole.dim;
       const dim = diff > 0 ? pole.dim + Math.min(diff, maxUp) : pole.dim + Math.max(diff, -maxDown);
       if (Math.abs(diff) > 0.004 || reason !== pole.reason) {
@@ -870,7 +1024,6 @@ export const LiveModelTester: React.FC = () => {
   // Map coordinate space matches the exact aspect ratio of the active camera view (1:1 pole alignment)
   const mapW = 100;
   const mapH = Math.max(40, Math.min(100, Math.round((100 / frameAspect) * 10) / 10));
-  const mapRadius = poleRadius * mapW;
 
   return (
     <div className="mt-10 overflow-hidden rounded-xl border border-white/10 bg-[#0d121a]">
@@ -949,12 +1102,12 @@ export const LiveModelTester: React.FC = () => {
             />
             <span className="font-mono tabular-nums text-white w-8 text-right">{Math.round(conf * 100)}%</span>
           </label>
-          <label className="flex items-center gap-2 whitespace-nowrap" title="Adjust coverage diameter for all poles at once">
-            <span>Pole Size</span>
+          <label className="flex items-center gap-2 whitespace-nowrap" title="Adjust ground light pool size for all poles">
+            <span>Pool Size</span>
             <input
               type="range"
-              min={0.06}
-              max={0.42}
+              min={0.04}
+              max={0.24}
               step={0.01}
               value={poleRadius}
               onChange={(e) => setPoleRadius(Number(e.target.value))}
@@ -978,6 +1131,40 @@ export const LiveModelTester: React.FC = () => {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-white/8 bg-[#0b1017] px-5 py-2 text-xs">
+        <span className="text-slate-500 mr-1.5">Scenes:</span>
+        {SCENE_VIDEOS.map((vid) => {
+          const active = activeSceneId === vid.id;
+          return (
+            <button
+              key={vid.id}
+              onClick={() => handleSelectScene(vid)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 font-medium'
+                  : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+              }`}
+              title={vid.tag}
+            >
+              <span>{vid.label}</span>
+              <span className={`text-[10px] ${active ? 'text-amber-300/80' : 'text-slate-500'}`}>{vid.tag}</span>
+            </button>
+          );
+        })}
+        <button
+          onClick={() => void handleOpenRecordedArchive(0)}
+          disabled={archiveLoading}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+            activeSceneId === 'cctv-archive'
+              ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 font-medium'
+              : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+          }`}
+        >
+          <span>Roundabout 2h+</span>
+          <span className={`text-[10px] ${activeSceneId === 'cctv-archive' ? 'text-amber-300/80' : 'text-slate-500'}`}>CCTV</span>
+        </button>
+      </div>
+
       {downloadProgress && (
         <div className="border-b border-white/8 bg-[#0b1017] px-5 py-2.5">
           <div className="flex items-center justify-between text-[11px] font-mono text-slate-300 mb-1">
@@ -996,23 +1183,31 @@ export const LiveModelTester: React.FC = () => {
             <div className="px-6 py-14 text-center max-w-md">
               <p className="text-lg font-semibold text-white">Try LumenPath live</p>
               <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                Stream 2+ hours of continuous real recorded traffic CCTV (06:00–08:14), upload your own footage, or test with your webcam and night sample images.
+                Pick a pedestrian, mixed-traffic, highway, or 2h+ CCTV scene to watch forward-projected lighting react faster for vehicles than walkers.
               </p>
 
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                 <button
+                  onClick={() => handleSelectScene(SCENE_VIDEOS[0])}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#080b10] hover:bg-amber-400 cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Watch Night Walkers</span>
+                </button>
+                <button
+                  onClick={() => handleSelectScene(SCENE_VIDEOS[2])}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  <span>Street + Sidewalk</span>
+                </button>
+                <button
                   onClick={() => void handleOpenRecordedArchive(0)}
                   disabled={archiveLoading}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#080b10] hover:bg-amber-400 cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer disabled:opacity-60"
                 >
-                  <Clock className="h-3.5 w-3.5" />
-                  <span>{archiveLoading ? 'Loading CCTV…' : 'Open Recorded CCTV (2h+)'}</span>
+                  <Clock className="h-3.5 w-3.5 text-amber-400" />
+                  <span>{archiveLoading ? 'Loading…' : 'Roundabout 2h+'}</span>
                 </button>
-                <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Upload</span>
-                  <input type="file" accept="image/*,video/*" onChange={handleUploadMedia} className="hidden" />
-                </label>
               </div>
 
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -1081,38 +1276,94 @@ export const LiveModelTester: React.FC = () => {
                   />
                 )}
 
-                {/* Ground-aligned glow circles matching the exact Live Lamp Map coordinates & global radius */}
-                <div className="pointer-events-none absolute inset-0 overflow-hidden">
-                  {uiPoles.map((p) => (
-                    <div
-                      key={p.id}
-                      className="absolute -translate-x-1/2 -translate-y-1/2"
-                      style={{
-                        left: `${p.x * 100}%`,
-                        top: `${p.y * 100}%`,
-                        width: `${poleRadius * 200}%`,
-                        aspectRatio: '1 / 1',
-                      }}
-                    >
-                      <div
-                        className="h-full w-full rounded-full"
-                        style={{
-                          background: `radial-gradient(circle, rgba(251,191,36,${(p.dim * 0.45).toFixed(2)}) 0%, rgba(251,191,36,0) 70%)`,
-                          border: p.dim > 0.2 ? '1px solid rgba(251,191,36,0.38)' : '1px dashed rgba(148,163,184,0.28)',
-                        }}
-                      />
-                      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
-                        <span
-                          className="w-3 h-3 rounded-full border-2 border-[#080b10]"
-                          style={{ backgroundColor: p.dim > 0.25 ? '#fbbf24' : '#475569' }}
+                {/* Perspective-foreshortened elliptical ground light pools + lamp masts + forward prediction rays */}
+                <svg
+                  viewBox={`0 0 ${mapW} ${mapH}`}
+                  preserveAspectRatio="none"
+                  className="pointer-events-none absolute inset-0 h-full w-full overflow-hidden"
+                >
+                  <defs>
+                    {uiPoles.map((p) => (
+                      <radialGradient key={`vgrad-${p.id}`} id={`vgrad-${p.id}`} cx="50%" cy="50%" r="50%">
+                        <stop offset="0%" stopColor="#fde68a" stopOpacity={(p.dim * 0.62).toFixed(2)} />
+                        <stop offset="45%" stopColor="#fbbf24" stopOpacity={(p.dim * 0.28).toFixed(2)} />
+                        <stop offset="100%" stopColor="#f59e0b" stopOpacity="0" />
+                      </radialGradient>
+                    ))}
+                  </defs>
+
+                  {uiPoles.map((p) => {
+                    const { rx, ry, depth } = getPoleEllipse(p.y, poleRadius, frameAspect);
+                    const px = p.x * mapW;
+                    const py = p.y * mapH;
+                    const erx = rx * mapW;
+                    const ery = ry * mapH;
+                    const lit = p.dim > 0.16;
+                    const mastH = (3.4 + depth * 4.2);
+                    return (
+                      <g key={p.id}>
+                        <ellipse
+                          cx={px}
+                          cy={py}
+                          rx={erx}
+                          ry={ery}
+                          fill={`url(#vgrad-${p.id})`}
+                          stroke={lit ? `rgba(251,191,36,${(0.22 + p.dim * 0.35).toFixed(2)})` : placePoleMode ? 'rgba(148,163,184,0.45)' : 'rgba(148,163,184,0.16)'}
+                          strokeWidth={lit ? '0.28' : '0.22'}
+                          strokeDasharray={lit ? undefined : '1.4 1.2'}
                         />
-                        <span className="mt-0.5 px-1 bg-[#080b10]/85 font-mono text-[10px] text-amber-200 rounded leading-tight whitespace-nowrap">
+                        <line
+                          x1={px}
+                          y1={py}
+                          x2={px}
+                          y2={Math.max(1.5, py - mastH)}
+                          stroke={lit ? 'rgba(253,230,138,0.85)' : 'rgba(148,163,184,0.5)'}
+                          strokeWidth="0.34"
+                        />
+                        <circle
+                          cx={px}
+                          cy={Math.max(1.5, py - mastH)}
+                          r={lit ? 0.9 + p.dim * 0.45 : 0.65}
+                          fill={lit ? '#fef08a' : '#475569'}
+                          stroke="#080b10"
+                          strokeWidth="0.25"
+                        />
+                        <circle cx={px} cy={py} r="0.55" fill={lit ? '#fbbf24' : '#64748b'} />
+                        <text
+                          x={px}
+                          y={py + Math.min(3.1, ery * 0.6 + 2.2)}
+                          textAnchor="middle"
+                          fill={lit ? '#fef3c7' : '#cbd5e1'}
+                          fontSize="2.1"
+                          fontFamily="IBM Plex Mono, monospace"
+                          fontWeight="600"
+                          style={{ paintOrder: 'stroke', stroke: '#080b10', strokeWidth: '0.65px' }}
+                        >
                           {p.id} {Math.round(p.dim * 100)}%
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {uiTracks.map((tr) => {
+                    if (tr.isParked || tr.speed < MOVE_THRESHOLD) return null;
+                    const ray = getForwardRay(tr);
+                    const col = CLASS_DISPLAY[tr.label]?.color ?? '#fbbf24';
+                    return (
+                      <line
+                        key={`vray-${tr.id}`}
+                        x1={tr.x * mapW}
+                        y1={tr.y * mapH}
+                        x2={ray.px * mapW}
+                        y2={ray.py * mapH}
+                        stroke={col}
+                        strokeOpacity="0.68"
+                        strokeWidth="0.45"
+                        strokeDasharray="1.8 1.2"
+                      />
+                    );
+                  })}
+                </svg>
 
                 <div className="pointer-events-none absolute inset-0">
                   {uiTracks.map((tr) => {
@@ -1227,37 +1478,63 @@ export const LiveModelTester: React.FC = () => {
               viewBox={`0 0 ${mapW} ${mapH}`}
               className="w-full h-auto rounded-lg border border-white/10 bg-[#070a0f] block"
             >
-              {[0.25, 0.5, 0.75].map((gx) => (
-                <line key={gx} x1={gx * mapW} y1={0} x2={gx * mapW} y2={mapH} stroke="rgba(255,255,255,0.05)" strokeWidth="0.35" />
+              <defs>
+                {uiPoles.map((p) => (
+                  <radialGradient key={`mgrad-${p.id}`} id={`mgrad-${p.id}`} cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stopColor="#fde68a" stopOpacity={(0.12 + p.dim * 0.56).toFixed(2)} />
+                    <stop offset="52%" stopColor="#fbbf24" stopOpacity={(p.dim * 0.26).toFixed(2)} />
+                    <stop offset="100%" stopColor="#f59e0b" stopOpacity="0" />
+                  </radialGradient>
+                ))}
+                <marker id="ray-arrow" viewBox="0 0 6 6" refX="4.5" refY="3" markerWidth="3.6" markerHeight="3.6" orient="auto-start-reverse">
+                  <path d="M 0 0.8 L 5.2 3 L 0 5.2 z" fill="#fde68a" />
+                </marker>
+              </defs>
+
+              {/* Subtle perspective ground grid (denser near horizon, wider toward camera) */}
+              {[0.25, 0.4, 0.58, 0.78].map((gy) => (
+                <line key={gy} x1={0} y1={gy * mapH} x2={mapW} y2={gy * mapH} stroke="rgba(255,255,255,0.05)" strokeWidth="0.3" />
               ))}
-              {[0.25, 0.5, 0.75].map((gy) => (
-                <line key={gy} x1={0} y1={gy * mapH} x2={mapW} y2={gy * mapH} stroke="rgba(255,255,255,0.05)" strokeWidth="0.35" />
+              {[0.15, 0.35, 0.5, 0.65, 0.85].map((gx) => (
+                <line
+                  key={gx}
+                  x1={50 + (gx - 0.5) * 42}
+                  y1={0}
+                  x2={gx * mapW}
+                  y2={mapH}
+                  stroke="rgba(255,255,255,0.04)"
+                  strokeWidth="0.28"
+                />
               ))}
 
               {uiPoles.map((p) => {
+                const { rx, ry } = getPoleEllipse(p.y, poleRadius, frameAspect);
                 const px = p.x * mapW;
                 const py = p.y * mapH;
-                const lit = p.dim > 0.2;
+                const erx = rx * mapW;
+                const ery = ry * mapH;
+                const lit = p.dim > 0.16;
                 const anchor = p.x < 0.16 ? 'start' : p.x > 0.84 ? 'end' : 'middle';
-                const labelY = p.y < 0.15 ? py + 5.5 : py - 3.2;
+                const labelY = p.y < 0.16 ? py + ery + 3.8 : py - ery - 1.6;
                 return (
                   <g key={p.id}>
-                    <circle
+                    <ellipse
                       cx={px}
                       cy={py}
-                      r={mapRadius}
-                      fill={lit ? `rgba(251,191,36,${(0.08 + p.dim * 0.34).toFixed(2)})` : 'rgba(51,65,85,0.14)'}
-                      stroke={lit ? 'rgba(251,191,36,0.75)' : 'rgba(100,116,139,0.45)'}
-                      strokeWidth="0.55"
-                      strokeDasharray={lit ? undefined : '2 1.5'}
+                      rx={erx}
+                      ry={ery}
+                      fill={lit ? `url(#mgrad-${p.id})` : 'rgba(51,65,85,0.1)'}
+                      stroke={lit ? `rgba(251,191,36,${(0.32 + p.dim * 0.45).toFixed(2)})` : 'rgba(100,116,139,0.34)'}
+                      strokeWidth="0.42"
+                      strokeDasharray={lit ? undefined : '1.6 1.3'}
                     />
-                    <circle cx={px} cy={py} r="1.9" fill={lit ? '#fbbf24' : '#475569'} />
+                    <circle cx={px} cy={py} r={lit ? 1.5 : 1.15} fill={lit ? '#fde047' : '#475569'} />
                     <text
                       x={px}
                       y={labelY}
                       textAnchor={anchor}
-                      fill="#f8fafc"
-                      fontSize="3.2"
+                      fill={lit ? '#fef3c7' : '#cbd5e1'}
+                      fontSize="2.75"
                       fontFamily="IBM Plex Mono, monospace"
                     >
                       {p.id} · {Math.round(p.dim * 100)}%
@@ -1270,27 +1547,45 @@ export const LiveModelTester: React.FC = () => {
                 const tx = tr.x * mapW;
                 const ty = tr.y * mapH;
                 const col = tr.isParked ? '#64748b' : CLASS_DISPLAY[tr.label]?.color ?? '#fbbf24';
+                const ray = getForwardRay(tr);
+                const rxEnd = ray.px * mapW;
+                const ryEnd = ray.py * mapH;
+                const hasRay = !tr.isParked && tr.speed >= MOVE_THRESHOLD && Math.hypot(rxEnd - tx, ryEnd - ty) > 2;
                 const anchor = tr.x > 0.72 ? 'end' : 'start';
                 const labelX = tr.x > 0.72 ? tx - 2.4 : tx + 2.4;
                 return (
                   <g key={tr.id}>
-                    {!tr.isParked && tr.speed >= MOVE_THRESHOLD && (
-                      <line
-                        x1={tx}
-                        y1={ty}
-                        x2={Math.max(3, Math.min(mapW - 3, tx + tr.vx * 26))}
-                        y2={Math.max(3, Math.min(mapH - 3, ty + tr.vy * 26))}
-                        stroke={col}
-                        strokeWidth="0.85"
-                      />
+                    {hasRay && (
+                      <>
+                        <line
+                          x1={tx}
+                          y1={ty}
+                          x2={rxEnd}
+                          y2={ryEnd}
+                          stroke={col}
+                          strokeOpacity="0.28"
+                          strokeWidth={isFastVehicle(tr.label) ? 2.6 : 1.5}
+                          strokeLinecap="round"
+                        />
+                        <line
+                          x1={tx}
+                          y1={ty}
+                          x2={rxEnd}
+                          y2={ryEnd}
+                          stroke={col}
+                          strokeWidth="0.7"
+                          strokeDasharray="1.8 1.2"
+                          markerEnd="url(#ray-arrow)"
+                        />
+                      </>
                     )}
-                    <circle cx={tx} cy={ty} r="1.7" fill={col} />
+                    <circle cx={tx} cy={ty} r={tr.label === 'person' ? 1.4 : 1.7} fill={col} stroke="#070a0f" strokeWidth="0.35" />
                     <text
                       x={labelX}
-                      y={ty + 1.0}
+                      y={ty + 0.9}
                       textAnchor={anchor}
                       fill={col}
-                      fontSize="2.7"
+                      fontSize="2.55"
                       fontFamily="IBM Plex Mono, monospace"
                     >
                       #{tr.id} {tr.isParked ? 'park' : tr.label === 'person' ? 'ped' : tr.label.slice(0, 3)}
@@ -1325,7 +1620,7 @@ export const LiveModelTester: React.FC = () => {
                       </button>
                     </div>
                     <div className="mt-1.5 h-1.5 w-full rounded bg-white/8 overflow-hidden">
-                      <div className="h-full rounded bg-amber-400 transition-all duration-150" style={{ width: `${pct}%` }} />
+                      <div className="h-full rounded bg-amber-400 transition-all duration-100" style={{ width: `${pct}%` }} />
                     </div>
                     <div className="mt-1 text-[11px] text-slate-400 truncate">{p.reason}</div>
                   </div>
@@ -1335,9 +1630,8 @@ export const LiveModelTester: React.FC = () => {
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed border-t border-white/8 pt-3">
-            Parked vehicles dim <strong className="text-slate-200">OFF</strong> after{' '}
-            <span className="font-mono text-amber-300">{parkedTimeout}s</span>. Pedestrians{' '}
-            <strong className="text-emerald-300">stay lit</strong>.
+            Fast vehicles project <strong className="text-amber-300">2.2s ahead</strong> to pre-light poles before arrival. Pedestrians project <strong className="text-emerald-300">0.55s</strong> and stay lit. Parked cars dim off after{' '}
+            <span className="font-mono text-slate-200">{parkedTimeout}s</span>.
           </p>
         </aside>
       </div>
